@@ -17,6 +17,7 @@ release is 0.3.0.
 - Settings panel uses the same rows as the other option panels (grouped: general, Keys, Who controls each setting); toggle labels are no longer cut off.
 
 ### Fixed
+- XDR Brightness stays on in full-screen apps, games and other Spaces: its trigger window now sits above the shielding level and joins every Space and full-screen app (if it is covered, macOS drops the headroom and the boost switches off).
 - XDR Brightness no longer drops out after a while: when macOS resets the gamma table (preset or color-profile changes), the boost is written again within a second.
 - XDR Contrast had no effect while software dimming was in play: BrightnessService wrote its own linear gamma ramp, bypassing GammaService. It now goes through GammaService like every other gamma write.
 - Keep Awake remembers its mode across restarts.

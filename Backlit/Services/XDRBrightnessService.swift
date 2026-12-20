@@ -250,7 +250,9 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
         var headroomForUI = 1.0
         for screen in eligibleScreens {
             let displayID = screen.displayID
-            guard displayID != 0, overlays[displayID] != nil else { continue }
+            guard displayID != 0, let overlay = overlays[displayID] else { continue }
+            // Keep the trigger on top (Spaces, full-screen apps, window reordering).
+            if !overlay.isVisible || !overlay.occlusionState.contains(.visible) { overlay.pin(to: screen) }
 
             let headroom = Double(screen.maximumExtendedDynamicRangeColorComponentValue)
             headroomForUI = max(headroomForUI, headroom)
@@ -365,8 +367,14 @@ private final class EDRTriggerWindow: NSWindow {
         ignoresMouseEvents = true
         hidesOnDeactivate = false
         animationBehavior = .none
-        level = .screenSaver
-        collectionBehavior = [.stationary, .canJoinAllSpaces, .ignoresCycle]
+        // Above everything, including full-screen games that capture the display at
+        // the shielding level: if the trigger is covered or hidden, macOS drops the
+        // headroom and the boost silently switches off.
+        level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
+        canHide = false
+        // Present on every Space and next to native full-screen apps.
+        collectionBehavior = [.stationary, .canJoinAllSpaces, .ignoresCycle,
+                              .canJoinAllApplications, .fullScreenAuxiliary]
         contentView = EDRTriggerView()
         orderFrontRegardless()
     }
@@ -374,6 +382,7 @@ private final class EDRTriggerWindow: NSWindow {
     /// Repositions the trigger pixel to the screen's top-left corner.
     func pin(to screen: NSScreen) {
         setFrameOrigin(NSPoint(x: screen.frame.minX, y: screen.frame.maxY - 1))
+        orderFrontRegardless()
     }
 }
 
