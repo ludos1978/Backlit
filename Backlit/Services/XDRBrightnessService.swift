@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import IOKit.ps
 import Metal
 import MetalKit
 
@@ -58,6 +59,9 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
 
     /// Current EDR headroom of the first boosted display (diagnostic, drives UI).
     @Published private(set) var currentHeadroom: Double = 1.0
+    /// Why the boost has no effect right now (macOS grants no extra range), or nil.
+    @Published private(set) var unavailableReason: String?
+    private var startedAt: Date?
 
     private enum Keys {
         static let enabled = "fd.xdr.enabled"
@@ -111,6 +115,7 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
         // Enabling with a near-zero level (left over from dragging the quick
         // slider to the bottom) would visibly do nothing — default to full boost.
         if level < 0.05 { level = 1.0 }
+        startedAt = Date()
         rebuildOverlays()
         pollTimer?.invalidate()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
@@ -171,6 +176,8 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
         referenceHeadroom.removeAll()
         engagedSince.removeAll()
         currentHeadroom = 1.0
+        unavailableReason = nil
+        startedAt = nil
     }
 
     /// Creates trigger overlays for all eligible screens and removes stale ones.
@@ -233,6 +240,23 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
             }
         }
         currentHeadroom = headroomForUI
+        unavailableReason = headroomForUI > Self.engagedThreshold ? nil : noHeadroomReason()
+    }
+
+    /// The trigger engages within ~2 s when macOS has range to give. If it still
+    /// hasn't, say why — the most common case is battery power at full brightness,
+    /// where macOS grants no headroom at all (measured: 1.0× at 100 %, 2.2× at 50 %).
+    private func noHeadroomReason() -> String? {
+        guard let startedAt, Date().timeIntervalSince(startedAt) > Self.settleSeconds else { return nil }
+        let base = "macOS grants no extra brightness right now"
+        if ProcessInfo.processInfo.isLowPowerModeEnabled {
+            return "\(base): Low Power Mode is on."
+        }
+        let source = IOPSGetProvidingPowerSourceType(nil)?.takeUnretainedValue() as String?
+        if source == kIOPMBatteryPowerKey {
+            return "\(base): on battery at this brightness. Connect power, or lower the brightness a little."
+        }
+        return "\(base) (e.g. while the Mac is hot). It returns on its own."
     }
 
     /// Boost factor for the current headroom. The panel grants the most extra

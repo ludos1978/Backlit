@@ -38,6 +38,9 @@ struct XDRBrightnessView: View {
             .help("Unlock the panel's full XDR brightness for normal (SDR) content")
 
             if service.isEnabled {
+                if let reason = service.unavailableReason {
+                    HintRow(text: reason, systemImage: "bolt.slash", color: .orange)
+                }
                 HStack(spacing: 6) {
                     Image(systemName: "sun.min")
                         .font(.caption)
@@ -94,7 +97,7 @@ struct XDRBrightnessView: View {
         if service.currentHeadroom > 1.05 {
             return String(format: "Active — %.1f× headroom engaged", service.currentHeadroom)
         }
-        return "Waiting for HDR headroom…"
+        return service.unavailableReason == nil ? "Waiting for HDR headroom…" : "No extra range available"
     }
 }
 
@@ -162,6 +165,12 @@ struct XDRQuickSliderView: View {
                     .foregroundColor(.yellow)
                     .frame(width: 14)
                     .accessibilityHidden(true)
+            }
+            if service.isEnabled, let reason = service.unavailableReason {
+                Text(reason)
+                    .font(.caption2)
+                    .foregroundColor(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 12)
