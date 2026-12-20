@@ -15,29 +15,20 @@ import MetalKit
 ///     > 1.0 (via GammaService, the sole gamma-table writer) so ordinary SDR white
 ///     lands in the extended range and the panel drives its full brightness.
 ///
-/// The boost is self-calibrating: it uses the panel's reported potential headroom
-/// and the smallest headroom observed while engaged (≈ full backlight) instead of
-/// per-model constants. Only public APIs are involved; macOS retains thermal and
-/// battery control of the actual headroom, so the OS can always dial the effect back.
+/// The gain is the same at every backlight level and never exceeds the headroom
+/// macOS currently grants, so macOS keeps thermal and battery control and can always
+/// dial the effect back. An SDR-limited display preset is swapped for the XDR preset
+/// while XDR is on (DisplayPresetService).
 @MainActor
 final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
     static let shared = XDRBrightnessService()
 
     /// Headroom value above which the extended range counts as engaged.
     private static let engagedThreshold = 1.05
-    /// Maximum extra gain at full backlight, as a fraction of SDR white (our choice;
-    /// scaled by `level`). 0.6 → SDR white is driven to 1.6× when fully engaged.
+    /// Maximum extra gain, as a fraction of SDR white (scaled by `level`).
+    /// 0.6 → SDR white is driven to 1.6× (BrightIntosh uses 0.59).
     private static let maxExtraGain = 0.6
-    /// Fallback potential headroom when the panel does not report one.
-    private static let fallbackPotentialEDR = 16.0
-
-    /// Full-backlight headroom reference for displays whose backlight cannot be
-    /// read (externals): the smallest headroom seen after engagement has settled.
-    private var referenceHeadroom: [CGDirectDisplayID: Double] = [:]
-    /// When each display's extended range first engaged (headroom rises over a
-    /// couple of seconds after the trigger appears; readings before it settles
-    /// must not become the reference).
-    private var engagedSince: [CGDirectDisplayID: Date] = [:]
+    /// Time the trigger gets to engage the extended range before a reason is shown.
     private static let settleSeconds: TimeInterval = 3
 
     @Published var isEnabled: Bool = false {
@@ -207,8 +198,6 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
         }
         appliedBoosts.removeAll()
         DisplayPresetService.shared.restore()
-        referenceHeadroom.removeAll()
-        engagedSince.removeAll()
         currentHeadroom = 1.0
         unavailableReason = nil
         presetLimitsHeadroom = false
@@ -223,8 +212,6 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
         for (displayID, window) in overlays where !wantedIDs.contains(displayID) {
             window.orderOut(nil)
             overlays.removeValue(forKey: displayID)
-            referenceHeadroom.removeValue(forKey: displayID)
-            engagedSince.removeValue(forKey: displayID)
             if appliedBoosts.removeValue(forKey: displayID) != nil {
                 GammaService.shared.setXDRBoost(nil, for: displayID)
             }
@@ -257,16 +244,9 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
             let headroom = Double(screen.maximumExtendedDynamicRangeColorComponentValue)
             headroomForUI = max(headroomForUI, headroom)
 
-            if headroom > Self.engagedThreshold {
-                if engagedSince[displayID] == nil { engagedSince[displayID] = Date() }
-            } else {
-                engagedSince.removeValue(forKey: displayID)
-                referenceHeadroom.removeValue(forKey: displayID)
-            }
-
             let factor: Double
             if headroom > Self.engagedThreshold && level > 0 {
-                factor = boostFactor(headroom: headroom, screen: screen)
+                factor = boostFactor(headroom: headroom)
             } else {
                 factor = 1.0
             }
@@ -309,38 +289,13 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Boost factor for the current headroom. The panel grants the most extra
-    /// range at full backlight (its smallest headroom); as the backlight dims the
-    /// reported headroom grows toward the panel's potential maximum, and the
-    /// multiplier tapers linearly to 1.0 so dimming keeps working naturally.
-    /// `level` scales the effect.
-    private func boostFactor(headroom: Double, screen: NSScreen) -> Double {
-        let displayID = screen.displayID
-
-        // Full-backlight reference, measured right now (no history, no per-model
-        // constants). Headroom scales inversely with emitted light, and the system
-        // backlight slider is perceptual — light output goes roughly with the
-        // square of the slider value (measured on a Liquid Retina XDR: headroom
-        // 11.4 at 50 % vs 3.2 at 100 %; 11.4 × 0.5² ≈ 2.9). Externals (backlight
-        // unreadable) use the smallest headroom seen once engagement has settled.
-        let reference: Double
-        if let backlight = BrightnessService.shared.hardwareBacklight(for: displayID), backlight > 0.02 {
-            reference = max(Self.engagedThreshold, headroom * backlight * backlight)
-        } else {
-            let since = engagedSince[displayID] ?? Date()
-            if Date().timeIntervalSince(since) >= Self.settleSeconds {
-                referenceHeadroom[displayID] = min(referenceHeadroom[displayID] ?? headroom, headroom)
-            }
-            reference = referenceHeadroom[displayID] ?? headroom
-        }
-
-        var potential = Double(screen.maximumPotentialExtendedDynamicRangeColorComponentValue)
-        if potential <= reference + 0.5 { potential = max(Self.fallbackPotentialEDR, reference + 1) }
-
-        // 1.0 at the potential maximum (deep dimming) … full gain at the reference.
-        let remaining = max(0.0, min(1.0, (potential - headroom) / (potential - reference)))
-        let maxFactor = 1.0 + Self.maxExtraGain * remaining
-        let factor = 1.0 + (maxFactor - 1.0) * min(max(level, 0.0), 1.0)
+    /// Boost factor: the same gain at every backlight level (as BrightIntosh does).
+    /// Dimming the backlight raises the granted headroom, so the boosted image keeps
+    /// fitting and dimming still works — an earlier version tapered the gain to 1.0
+    /// as the backlight dimmed, which looked like XDR switching itself off below
+    /// ~50 % brightness. `level` scales the gain.
+    private func boostFactor(headroom: Double) -> Double {
+        let factor = 1.0 + Self.maxExtraGain * min(max(level, 0.0), 1.0)
         // Never boost beyond the currently *granted* headroom: a factor above it
         // hard-clips the top of the curve (bright grays merge into white), e.g.
         // in Low Power Mode or under thermal limits.
