@@ -120,6 +120,9 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
         // slider to the bottom) would visibly do nothing — default to full boost.
         if level < 0.05 { level = 1.0 }
         startedAt = Date()
+        // An SDR-limited preset ("Apple Display (P3-500 nits)") leaves no headroom:
+        // switch to the XDR preset while XDR is on (restored in stop()).
+        for screen in eligibleScreens { DisplayPresetService.shared.switchToXDRPresetIfLimited(screen.displayID) }
         rebuildOverlays()
         pollTimer?.invalidate()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
@@ -177,6 +180,7 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
             GammaService.shared.setXDRBoost(nil, for: displayID)
         }
         appliedBoosts.removeAll()
+        DisplayPresetService.shared.restore()
         referenceHeadroom.removeAll()
         engagedSince.removeAll()
         currentHeadroom = 1.0
@@ -198,6 +202,7 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
             if appliedBoosts.removeValue(forKey: displayID) != nil {
                 GammaService.shared.setXDRBoost(nil, for: displayID)
             }
+            DisplayPresetService.shared.restore(displayID)
         }
         for screen in screens {
             let displayID = screen.displayID
@@ -257,6 +262,7 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
     /// the headroom reaches 1.0× at full brightness — nothing to unlock.
     private func noHeadroomReason() -> String? {
         if presetLimitsHeadroom {
+            // Only reached if switching the preset automatically failed.
             return "The display preset caps brightness at normal white (e.g. “Apple Display (P3-500 nits)”). Choose “Apple XDR Display (P3-1600 nits)” in Displays settings — click here."
         }
         guard let startedAt, Date().timeIntervalSince(startedAt) > Self.settleSeconds else { return nil }

@@ -10,6 +10,7 @@ release is 0.3.0.
 ## Unreleased
 
 ### Changed
+- XDR Brightness works with the "Apple Display (P3-500 nits)" preset: that preset caps the peak at normal white, so XDR now switches the panel to "Apple XDR Display (P3-1600 nits)" while it is on and restores your preset when it turns off, on quit and after a crash.
 - XDR Brightness explains when it can't help instead of silently doing nothing: an SDR-limited display preset such as "Apple Display (P3-500 nits)" leaves no extra range (click the hint to open Displays settings and choose "Apple XDR Display (P3-1600 nits)"); Low Power Mode or heat can also withhold it.
 - The menu grows to fit its content and only scrolls once it reaches the height of the screen (it used to scroll beyond a fixed 640 pt).
 - Settings panel uses the same rows as the other option panels (grouped: general, Keys, Who controls each setting); toggle labels are no longer cut off.

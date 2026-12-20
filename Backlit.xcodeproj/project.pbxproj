@@ -41,6 +41,7 @@
 		97D0782A3B19D386AE1F918F /* ColorProfileService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A1F34C2A3C5B0BB76BEDE4A /* ColorProfileService.swift */; };
 		9DB174CDFF8C3A5999C96BDC /* UndoService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEC89C58B3CFF6B8D9B05C9C /* UndoService.swift */; };
 		9ED07E1C19D65A0FE472A9D9 /* OSControlledModifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA48159ABA36B094EAC2EAF3 /* OSControlledModifier.swift */; };
+		A4659B57C91695BB982C71E6 /* DisplayPresetService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02A1ED549A023B8893F55489 /* DisplayPresetService.swift */; };
 		A65CD7B5552B438ED673525F /* DisplayPreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEBBB6E58E98622881E5E86F /* DisplayPreset.swift */; };
 		A72BBA5C0BC174FE3AA9D36C /* NotchOverlayManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6560324A222AE5131EAFB82C /* NotchOverlayManager.swift */; };
 		B2996327DACF4233BD70BFF0 /* MenuBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49604FEE79BC866A0D452B85 /* MenuBarView.swift */; };
@@ -68,6 +69,7 @@
 		0045443F9FA57F2C2383C91A /* Backlit-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Backlit-Bridging-Header.h"; sourceTree = "<group>"; };
 		0145C78886067F4B86E1C120 /* DisplayManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayManager.swift; sourceTree = "<group>"; };
 		02533D470A6C242FB106D118 /* AccessibilityContrastView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibilityContrastView.swift; sourceTree = "<group>"; };
+		02A1ED549A023B8893F55489 /* DisplayPresetService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayPresetService.swift; sourceTree = "<group>"; };
 		0A1F34C2A3C5B0BB76BEDE4A /* ColorProfileService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorProfileService.swift; sourceTree = "<group>"; };
 		1510136A54998A716866FFAE /* UpdateService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateService.swift; sourceTree = "<group>"; };
 		1EEB643F45C5EEE393F29AAB /* DisplayStreamRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayStreamRowView.swift; sourceTree = "<group>"; };
@@ -228,6 +230,7 @@
 				434AE54196E2A9CE0807B90E /* DDCService.swift */,
 				22D0085FC9383C5FD4FE7F15 /* DisplayDisableService.swift */,
 				0145C78886067F4B86E1C120 /* DisplayManager.swift */,
+				02A1ED549A023B8893F55489 /* DisplayPresetService.swift */,
 				B8BF4C9934EB99430648269D /* DisplayStreamService.swift */,
 				D7C67F8B5FCC2EBDEDDE355E /* GammaService.swift */,
 				68D287FA280DD323EDDA0A8F /* HiDPIService.swift */,
@@ -347,6 +350,7 @@
 				07CC5FC7473F8AE82F41B4F6 /* DisplayMode.swift in Sources */,
 				7A496D01A9B4563705A42B4E /* DisplayModeListView.swift in Sources */,
 				A65CD7B5552B438ED673525F /* DisplayPreset.swift in Sources */,
+				A4659B57C91695BB982C71E6 /* DisplayPresetService.swift in Sources */,
 				57D3BA24B9D258DF549943A5 /* DisplayStreamRowView.swift in Sources */,
 				0D878692D02E887AC2498891 /* DisplayStreamService.swift in Sources */,
 				CFFA63B54CE70382C590B8BF /* FreeDisplayApp.swift in Sources */,

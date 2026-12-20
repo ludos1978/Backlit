@@ -49,6 +49,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Displays Backlit disabled are re-enabled on quit; if the previous session
         // crashed while one was off, turn it back on now (only those, nothing else).
         DisplayDisableService.shared.restoreAfterUncleanExit()
+        // Display preset swapped for XDR Brightness left behind by a crash.
+        DisplayPresetService.shared.restoreAfterUncleanExit()
         // Keep Awake: restore the remembered mode (and clean up after a crash).
         KeepAwakeService.shared.restoreAtLaunch()
 
@@ -102,6 +104,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         BrightnessKeyService.shared.stop()
         DisplayDisableService.shared.enableAll()
         KeepAwakeService.shared.restoreSystemDefault()
+        DisplayPresetService.shared.restore()
         // GammaService already handles CGDisplayRestoreColorSyncSettings via willTerminateNotification observer.
         VirtualDisplayService.shared.destroyAll()
     }
