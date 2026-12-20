@@ -1,6 +1,5 @@
 import AppKit
 import CoreGraphics
-import IOKit.ps
 import Metal
 import MetalKit
 
@@ -61,6 +60,11 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
     @Published private(set) var currentHeadroom: Double = 1.0
     /// Why the boost has no effect right now (macOS grants no extra range), or nil.
     @Published private(set) var unavailableReason: String?
+    /// The display preset caps HDR at SDR white (e.g. "Apple Display (P3-500 nits)");
+    /// only choosing an XDR preset in Displays settings helps.
+    @Published private(set) var presetLimitsHeadroom = false
+    /// XDR presets report a potential headroom of 16; SDR-limited presets about 5.
+    private static let xdrPresetPotentialEDR = 8.0
     private var startedAt: Date?
 
     private enum Keys {
@@ -177,6 +181,7 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
         engagedSince.removeAll()
         currentHeadroom = 1.0
         unavailableReason = nil
+        presetLimitsHeadroom = false
         startedAt = nil
     }
 
@@ -240,23 +245,31 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
             }
         }
         currentHeadroom = headroomForUI
+        presetLimitsHeadroom = eligibleScreens.contains {
+            Double($0.maximumPotentialExtendedDynamicRangeColorComponentValue) < Self.xdrPresetPotentialEDR
+        }
         unavailableReason = headroomForUI > Self.engagedThreshold ? nil : noHeadroomReason()
     }
 
     /// The trigger engages within ~2 s when macOS has range to give. If it still
-    /// hasn't, say why — the most common case is battery power at full brightness,
-    /// where macOS grants no headroom at all (measured: 1.0× at 100 %, 2.2× at 50 %).
+    /// hasn't, say why. Most common: an SDR-limited display preset such as
+    /// "Apple Display (P3-500 nits)" (peak = SDR white, potential headroom 5), where
+    /// the headroom reaches 1.0× at full brightness — nothing to unlock.
     private func noHeadroomReason() -> String? {
+        if presetLimitsHeadroom {
+            return "The display preset caps brightness at normal white (e.g. “Apple Display (P3-500 nits)”). Choose “Apple XDR Display (P3-1600 nits)” in Displays settings — click here."
+        }
         guard let startedAt, Date().timeIntervalSince(startedAt) > Self.settleSeconds else { return nil }
-        let base = "macOS grants no extra brightness right now"
         if ProcessInfo.processInfo.isLowPowerModeEnabled {
-            return "\(base): Low Power Mode is on."
+            return "macOS grants no extra brightness in Low Power Mode."
         }
-        let source = IOPSGetProvidingPowerSourceType(nil)?.takeUnretainedValue() as String?
-        if source == kIOPMBatteryPowerKey {
-            return "\(base): on battery at this brightness. Connect power, or lower the brightness a little."
+        return "macOS grants no extra brightness right now (e.g. while the Mac is hot). It returns on its own."
+    }
+
+    func openDisplaySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Displays-Settings.extension") {
+            NSWorkspace.shared.open(url)
         }
-        return "\(base) (e.g. while the Mac is hot). It returns on its own."
     }
 
     /// Boost factor for the current headroom. The panel grants the most extra

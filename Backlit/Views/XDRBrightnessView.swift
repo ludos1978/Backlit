@@ -39,7 +39,9 @@ struct XDRBrightnessView: View {
 
             if service.isEnabled {
                 if let reason = service.unavailableReason {
-                    HintRow(text: reason, systemImage: "bolt.slash", color: .orange)
+                    HintRow(text: reason, systemImage: "exclamationmark.triangle.fill", color: .orange) {
+                        if service.presetLimitsHeadroom { service.openDisplaySettings() }
+                    }
                 }
                 HStack(spacing: 6) {
                     Image(systemName: "sun.min")
@@ -171,6 +173,8 @@ struct XDRQuickSliderView: View {
                     .font(.caption2)
                     .foregroundColor(.orange)
                     .fixedSize(horizontal: false, vertical: true)
+                    .contentShape(Rectangle())
+                    .onTapGesture { if service.presetLimitsHeadroom { service.openDisplaySettings() } }
             }
         }
         .padding(.horizontal, 12)

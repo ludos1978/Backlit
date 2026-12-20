@@ -111,3 +111,10 @@
 - **Cause**: `CGSConfigureDisplayEnabled(false)` takes the display out of `CGGetOnlineDisplayList` and makes `CGDisplayIsOnline` return 0. `DisplayDisableService.pruneDisconnected()` treated that as an unplug and dropped the record right away
 - **Fix**: only forget a disabled display once it is active again (`pruneReenabled`, `CGDisplayIsActive != 0`); an unplugged one stays listed until its switch is flipped (enable fails, record dropped)
 - **Lesson**: the disabled-display record is the only way back — never prune it on a signal the disable itself produces
+
+### L-031: No XDR headroom → check the display preset before blaming the boost
+
+**Symptom:** XDR Brightness on, trigger window on screen, but nothing gets brighter; `maximumExtendedDynamicRangeColorComponentValue` stays 1.0 at full brightness, even for a plain EDR test window with Backlit quit.
+**Cause:** the built-in panel was on the preset "Apple Display (P3-500 nits)" (`PresetMaxHDRLuminance = 500`, `PresetHostMaxPotentialEDRHeadroom = 5`). Peak = SDR white, so headroom × backlight light is constant and reaches 1.0× at 100 % (measured 2.77× at 60 %, 1.29× at 90 %). Battery power was a red herring.
+**Detect:** `maximumPotentialExtendedDynamicRangeColorComponentValue` < 8 (XDR presets report 16). The active preset can be read with the private `SLSDisplayCopyActivePreset(displayID)` (dictionary, `PresetName`) — used only for diagnosis, not in the app.
+**Fix:** only the user can help — choose "Apple XDR Display (P3-1600 nits)" in Displays settings. Backlit shows this as a clickable hint. BrightIntosh does the same (its `limitedPresetPotentialEdrThreshold = 8`).
