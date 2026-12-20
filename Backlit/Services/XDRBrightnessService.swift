@@ -56,6 +56,25 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// Contrast 0…1: how much the boost goes to highlights rather than shadows
+    /// (tone-curve exponent 1.0 … 1.6 on top of the gain).
+    @Published var contrast: Double = 0.5 {
+        didSet {
+            UserDefaults.standard.set(contrast, forKey: Keys.contrast)
+            GammaService.shared.setXDRContrastExponent(Self.exponent(for: contrast))
+            if isEnabled { reapplyBoosts() }
+        }
+    }
+
+    static func exponent(for contrast: Double) -> Double { 1.0 + 0.6 * min(max(contrast, 0), 1) }
+
+    /// Rewrites the gamma tables with the current boost (after a curve change).
+    private func reapplyBoosts() {
+        for (displayID, factor) in appliedBoosts where factor > 1.0 {
+            GammaService.shared.setXDRBoost(factor, for: displayID)
+        }
+    }
+
     /// Current EDR headroom of the first boosted display (diagnostic, drives UI).
     @Published private(set) var currentHeadroom: Double = 1.0
     /// Why the boost has no effect right now (macOS grants no extra range), or nil.
@@ -70,6 +89,7 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
     private enum Keys {
         static let enabled = "fd.xdr.enabled"
         static let level   = "fd.xdr.level"
+        static let contrast = "fd.xdr.contrast"
     }
 
     private var overlays: [CGDirectDisplayID: EDRTriggerWindow] = [:]
@@ -84,10 +104,12 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
     func pushUndoSnapshot() {
         let wasEnabled = isEnabled
         let previousLevel = level
+        let previousContrast = contrast
         UndoService.shared.push {
             Task { @MainActor in
                 let service = XDRBrightnessService.shared
                 service.level = previousLevel
+                service.contrast = previousContrast
                 service.isEnabled = wasEnabled
             }
         }
@@ -99,6 +121,10 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
         if UserDefaults.standard.object(forKey: Keys.level) != nil {
             level = UserDefaults.standard.double(forKey: Keys.level)
         }
+        if UserDefaults.standard.object(forKey: Keys.contrast) != nil {
+            contrast = UserDefaults.standard.double(forKey: Keys.contrast)
+        }
+        GammaService.shared.setXDRContrastExponent(Self.exponent(for: contrast))
     }
 
     // MARK: - Eligibility

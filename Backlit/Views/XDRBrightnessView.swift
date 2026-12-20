@@ -77,6 +77,12 @@ struct XDRBrightnessView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 2)
 
+                SliderSettingRow(icon: "circle.lefthalf.filled", label: "Contrast", value: $service.contrast,
+                                 accent: .yellow, range: 0...1, step: 0.05, defaultValue: 0.5,
+                                 format: { "\(Int($0 * 100))%" },
+                                 help: "0 %: the whole image is brightened evenly (flat). Higher: shadows stay closer to normal and the extra brightness goes to highlights.",
+                                 onBegin: { service.pushUndoSnapshot() })
+
                 HStack(spacing: 5) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundColor(.yellow)

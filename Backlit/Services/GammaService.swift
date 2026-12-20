@@ -129,6 +129,23 @@ final class GammaService: @unchecked Sendable {
     /// display's extended range active.
     private var xdrBoosts: [CGDirectDisplayID: Double] = [:]
 
+    /// Tone-curve exponent applied together with the XDR boost (1.0 = plain linear
+    /// scaling). A uniform ×1.6 lifts shadows and midtones as much as white and
+    /// looks flat; an exponent > 1 keeps darks closer to SDR and gives the extra
+    /// brightness mostly to highlights. Set by XDRBrightnessService (contrast).
+    private var xdrExponent: Double = 1.0
+
+    func setXDRContrastExponent(_ exponent: Double) {
+        adjustmentsLock.withLock { xdrExponent = max(1.0, exponent) }
+    }
+
+    /// Maps a 0…1 table value through the XDR boost curve.
+    private func boosted(_ value: Double, boost: Double) -> Double {
+        guard boost > 1.0 else { return value }
+        let exponent = adjustmentsLock.withLock { xdrExponent }
+        return boost * pow(value, exponent)
+    }
+
     /// The current XDR boost factor for a display (1.0 = no boost).
     func xdrBoost(for displayID: CGDirectDisplayID) -> Double {
         adjustmentsLock.withLock { xdrBoosts[displayID] ?? 1.0 }
@@ -166,9 +183,8 @@ final class GammaService: @unchecked Sendable {
     private func writeBoostRamp(for displayID: CGDirectDisplayID) {
         let boost = xdrBoost(for: displayID)
         let dim = max(0.05, BrightnessService.shared.currentSoftwareBrightness(for: displayID) ?? 1.0)
-        let scale = boost * dim
         let size = 256
-        var r = (0..<size).map { CGGammaValue(Double($0) / Double(size - 1) * scale) }
+        var r = (0..<size).map { CGGammaValue(boosted(Double($0) / Double(size - 1), boost: boost) * dim) }
         var g = r; var b = r
         writeTable(displayID, &r, &g, &b)
     }
@@ -546,7 +562,7 @@ final class GammaService: @unchecked Sendable {
                 }
                 // XDR boost scales the whole curve above 1.0 — only effective
                 // while an EDR overlay keeps the extended range engaged.
-                return CGGammaValue(value * boost)
+                return CGGammaValue(boosted(value, boost: boost))
             }
 
             redTable[i]   = tableValue(lo: p.rLo, hi: p.rHi, gam: p.rGam)
