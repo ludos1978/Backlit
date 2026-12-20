@@ -17,6 +17,8 @@ release is 0.3.0.
 - Settings panel uses the same rows as the other option panels (grouped: general, Keys, Who controls each setting); toggle labels are no longer cut off.
 
 ### Fixed
+- XDR Brightness no longer drops out after a while: when macOS resets the gamma table (preset or color-profile changes), the boost is written again within a second.
+- XDR Contrast had no effect while software dimming was in play: BrightnessService wrote its own linear gamma ramp, bypassing GammaService. It now goes through GammaService like every other gamma write.
 - Keep Awake remembers its mode across restarts.
 - Keep Awake *Lid Closed* no longer needs the administrator password: like `caffeinate -s` it holds a power assertion instead of changing `pmset disablesleep`, so nothing is left behind on quit or after a crash. macOS honours it on the power adapter only; on battery, closing the lid still sleeps.
 - Adaptive brightness could leave a screen capture running in the background when its samplers were rebuilt while one was still starting (wake, display change, quick setting changes).

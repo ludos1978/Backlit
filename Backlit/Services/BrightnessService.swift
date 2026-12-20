@@ -495,41 +495,9 @@ final class BrightnessService: @unchecked Sendable {
             return
         }
 
-        // No active gamma adjustment — write a plain dimmed ramp directly.
-        // Preserve any XDR boost so software dimming and XDR mode compose.
-        let floatFactor = Float(factor) * Float(GammaService.shared.xdrBoost(for: displayID))
-        let tableSize: UInt32 = 256
-        var red   = [CGGammaValue](repeating: 0, count: Int(tableSize))
-        var green = [CGGammaValue](repeating: 0, count: Int(tableSize))
-        var blue  = [CGGammaValue](repeating: 0, count: Int(tableSize))
-
-        for i in 0..<Int(tableSize) {
-            let v = CGGammaValue(Float(i) / Float(tableSize - 1) * floatFactor)
-            red[i]   = v
-            green[i] = v
-            blue[i]  = v
-        }
-
-        let result = CGSetDisplayTransferByTable(displayID, tableSize, &red, &green, &blue)
-        #if DEBUG
-        if result != CGError.success {
-            print("[BrightnessService] CGSetDisplayTransferByTable failed: \(result)")
-        } else {
-            print("[BrightnessService] software brightness set to \(Int(brightness))% for display \(displayID)")
-        }
-        #endif
-    }
-
-    /// Resets the gamma table for a display back to the identity curve
-    /// (scaled by the XDR boost when one is active, so XDR mode survives the reset).
-    func resetSoftwareBrightness(for displayID: CGDirectDisplayID) {
-        let size = 256
-        let boost = CGGammaValue(GammaService.shared.xdrBoost(for: displayID))
-        let values = (0..<size).map { CGGammaValue($0) / CGGammaValue(size - 1) * boost }
-        var red = values
-        var green = values
-        var blue = values
-        CGSetDisplayTransferByTable(displayID, UInt32(size), &red, &green, &blue)
+        // No active gamma adjustment — GammaService (the sole gamma writer) writes
+        // the dimmed ramp, composed with any XDR boost and its contrast curve.
+        GammaService.shared.writeBoostRamp(for: displayID)
     }
 
     /// Returns whether DDC is available for the given display.

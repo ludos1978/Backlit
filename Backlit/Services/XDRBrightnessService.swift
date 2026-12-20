@@ -273,6 +273,9 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
             if abs(factor - previous) > 0.01 {
                 appliedBoosts[displayID] = factor
                 GammaService.shared.setXDRBoost(factor > 1.0 ? factor : nil, for: displayID)
+            } else {
+                // macOS resets the gamma table on preset/profile changes; put the boost back.
+                GammaService.shared.reassertXDRBoostIfReset(for: displayID)
             }
         }
         currentHeadroom = headroomForUI

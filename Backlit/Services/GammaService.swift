@@ -93,6 +93,26 @@ final class GammaService: @unchecked Sendable {
                             _ r: inout [CGGammaValue], _ g: inout [CGGammaValue], _ b: inout [CGGammaValue]) {
         let err = CGSetDisplayTransferByTable(displayID, UInt32(r.count), &r, &g, &b)
         recordWriteResult(err, for: displayID)
+        let top = r.last ?? 1
+        adjustmentsLock.withLock { lastWrittenTop[displayID] = top }
+    }
+
+    /// Top value of the last table written per display — lets the XDR poll notice
+    /// when macOS resets the gamma table behind our back (preset / ColorSync changes).
+    private var lastWrittenTop: [CGDirectDisplayID: CGGammaValue] = [:]
+
+    /// XDR poll: if the boosted table was replaced by someone else (WindowServer
+    /// resets it on preset, profile and some display changes), write it again.
+    func reassertXDRBoostIfReset(for displayID: CGDirectDisplayID) {
+        guard xdrBoost(for: displayID) > 1.0,
+              let expected = adjustmentsLock.withLock({ lastWrittenTop[displayID] }) else { return }
+        var r = [CGGammaValue](repeating: 0, count: 256), g = r, b = r
+        var count: UInt32 = 0
+        guard CGGetDisplayTransferByTable(displayID, 256, &r, &g, &b, &count) == .success, count > 0 else { return }
+        let top = r[Int(count) - 1]
+        guard abs(top - expected) > 0.02 else { return }
+        debugLog("[Gamma] \(displayID): table reset (top \(top), expected \(expected)) — rewriting XDR boost")
+        rewrite(for: displayID)
     }
 
     private func writeFormula(_ displayID: CGDirectDisplayID, _ p: ChannelParams) {
@@ -161,6 +181,11 @@ final class GammaService: @unchecked Sendable {
                 xdrBoosts.removeValue(forKey: displayID)
             }
         }
+        rewrite(for: displayID)
+    }
+
+    /// Writes the current state (adjustment, software dimming, XDR boost) for a display.
+    private func rewrite(for displayID: CGDirectDisplayID) {
         let adj = adjustmentsLock.withLock { activeAdjustments[displayID] }
         if let adj, !adj.isPaused {
             applyInternal(adj, for: displayID)
@@ -180,7 +205,7 @@ final class GammaService: @unchecked Sendable {
     /// and the current software-brightness dim factor — dropping either one here
     /// would visibly jump the display (e.g. a software-dimmed screen snapping to
     /// full brightness when the XDR boost changes).
-    private func writeBoostRamp(for displayID: CGDirectDisplayID) {
+    func writeBoostRamp(for displayID: CGDirectDisplayID) {
         let boost = xdrBoost(for: displayID)
         let dim = max(0.05, BrightnessService.shared.currentSoftwareBrightness(for: displayID) ?? 1.0)
         let size = 256
