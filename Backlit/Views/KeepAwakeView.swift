@@ -17,6 +17,10 @@ struct KeepAwakeView: View {
                 HintRow(text: "Waiting for the administrator password…", systemImage: "lock.fill", color: .secondary)
             } else if let error = service.lastError {
                 HintRow(text: error, systemImage: "exclamationmark.triangle.fill", color: .red)
+            } else if let warning = service.lowBatteryWarning {
+                HintRow(text: warning, systemImage: "battery.25percent", color: .red) {
+                    service.setMode(.system)
+                }
             } else if service.mode == .closedLid && service.externalSleepDisabled {
                 HintRow(text: "Mac stays active with screen off or lid closed — displays can still dim/sleep (SleepDisabled was already on outside Backlit; switching to System restores normal sleep).")
             } else if service.mode != .closedLid && service.systemSleepDisabledExternally {

@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import IOKit.pwr_mgt
+import IOKit.ps
 
 /// Keep-awake modes:
 /// - `.system`: strictly non-keep-awake — zero IOPM assertions and `SleepDisabled 0`
@@ -13,17 +14,27 @@ import IOKit.pwr_mgt
 /// - `.closedLid`: keeps the computer active even when the screen dims/turns off
 ///   or the lid is closed with no external display (`pmset -a disablesleep 1` +
 ///   `PreventUserIdleSystemSleep`, without `PreventUserIdleDisplaySleep` so the
-///   display can dim or sleep normally while the Mac stays active). On Apple
-///   Silicon, IOPM assertions alone (`caffeinate -s` / `PreventSystemSleep`)
-///   cannot override lid-closed sleep.
+///   display can dim or sleep normally while the Mac stays active).
 ///
-/// The chosen mode is remembered (`fd.keepAwake.mode`) and restored at launch.
-/// `disablesleep` is a system-wide setting that survives Backlit, so Backlit tracks
-/// whether it turned it on (`fd.keepAwake.sleepDisabledByBacklit`) and undoes it
-/// on switch, quit, and crash recovery.
+/// Safety guards (learned from Apple Silicon Low Power Sleep + hibernation panic):
+/// - Never restores `.closedLid` after an unclean exit (`!AppDelegate.previousExitWasClean`):
+///   falls back to `.system` and cleans up owned `SleepDisabled`.
+/// - Refuses to enable `.closedLid` when battery charge is below `minBatteryPercent`
+///   (15 %), even on AC: macOS can still trigger emergency `Low Power Sleep`
+///   hibernation when the lid closes at critically low charge, colliding with
+///   `SleepDisabled 1` and corrupting the hibernation image if the lid reopens.
+///
+/// The chosen mode is remembered (`fd.keepAwake.mode`) and restored at launch
+/// (after clean exits). `disablesleep` ownership is tracked in
+/// `fd.keepAwake.sleepDisabledByBacklit`.
 @MainActor
 final class KeepAwakeService: ObservableObject, @unchecked Sendable {
     static let shared = KeepAwakeService()
+
+    /// Minimum battery percentage required to enable Lid Closed mode safely.
+    /// Below this threshold macOS may still force emergency Low Power Sleep
+    /// hibernation on lid close even when `SleepDisabled 1` is set.
+    static let minBatteryPercentForClosedLid = 15
 
     enum Mode: String, CaseIterable, Identifiable {
         case system, displays, closedLid
@@ -41,7 +52,7 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
             switch self {
             case .system:    return "Normal macOS sleep — no keep-awake assertions and system sleep enabled"
             case .displays:  return "Keeps screens and the Mac awake indefinitely (no timeout); closing the lid still sleeps"
-            case .closedLid: return "Keeps the Mac active even with the screen off or lid closed (displays can still dim/sleep; uses pmset disablesleep)"
+            case .closedLid: return "Keeps the Mac active even with the screen off or lid closed (displays can still dim/sleep; uses pmset disablesleep; requires ≥ 15 % battery)"
             }
         }
 
@@ -63,7 +74,7 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
     }
 
     @Published private(set) var mode: Mode = .system
-    /// Last failure (e.g. password prompt cancelled), shown under the picker.
+    /// Last failure (e.g. password prompt cancelled or battery too low), shown under the picker.
     @Published private(set) var lastError: String?
     /// True while the administrator password prompt is open (the picker is disabled).
     @Published private(set) var isBusy = false
@@ -72,9 +83,12 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
     @Published private(set) var externalSleepDisabled = false
     /// True when macOS currently has `SleepDisabled 1` active while not in `.closedLid`.
     @Published private(set) var systemSleepDisabledExternally = false
+    /// Non-nil warning when `.closedLid` is active and battery drops below the safety floor.
+    @Published private(set) var lowBatteryWarning: String?
 
     private var assertions: [String: IOPMAssertionID] = [:]
     private var wakeObserver: NSObjectProtocol?
+    private var batteryTimer: Timer?
     private static let modeKey = "fd.keepAwake.mode"
     private static let ownsDisableSleepKey = "fd.keepAwake.sleepDisabledByBacklit"
 
@@ -103,6 +117,11 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
     func setMode(_ newMode: Mode) {
         guard newMode != mode, !isBusy else { return }
         lastError = nil
+
+        if newMode == .closedLid, let pct = Self.batteryPercent(), pct < Self.minBatteryPercentForClosedLid {
+            lastError = "Battery is at \(pct) % — charge above \(Self.minBatteryPercentForClosedLid) % before using Lid Closed (macOS Low Power Sleep can crash on lid close with SleepDisabled)."
+            return
+        }
 
         let sleepAlreadyDisabled = Self.isSleepDisabled()
         let command: String?
@@ -135,6 +154,7 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
                 systemSleepDisabledExternally = sleepAlreadyDisabled && !ownsDisableSleep
             }
             applyAssertionsAndCommit(newMode, persist: true)
+            updateBatteryMonitor()
             return
         }
 
@@ -157,12 +177,14 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
             externalSleepDisabled = false
             systemSleepDisabledExternally = false
             applyAssertionsAndCommit(newMode, persist: true)
+            updateBatteryMonitor()
         }
     }
 
-    /// Re-checks `pmset -g` off the main thread so the UI notices external
-    /// `SleepDisabled 1` changes (e.g. from Terminal or another tool).
+    /// Re-checks `pmset -g` and battery status off the main thread so the UI notices
+    /// external `SleepDisabled 1` changes or low battery.
     func refreshExternalSleepState() {
+        checkBatterySafety()
         Task {
             let disabled = await Task.detached(priority: .utility) { Self.isSleepDisabled() }.value
             let owned = self.ownsDisableSleep
@@ -197,10 +219,21 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Launch: restores the remembered mode. Cleans up a `disablesleep` left on by
-    /// a crashed session unless `.closedLid` is still wanted (then it is kept).
+    /// Launch: restores the remembered mode after a clean exit.
+    /// After a crash / force-off (`!AppDelegate.previousExitWasClean`), never
+    /// stays in `.closedLid` — resets to `.system` and cleans up owned `disablesleep`
+    /// so a lid-close crash cannot trap the Mac in a crash loop.
     func restoreAtLaunch() {
         let saved = Mode(rawValue: UserDefaults.standard.string(forKey: Self.modeKey) ?? "") ?? .system
+
+        if !AppDelegate.previousExitWasClean && saved == .closedLid {
+            UserDefaults.standard.set(Mode.system.rawValue, forKey: Self.modeKey)
+            releaseAllAssertions()
+            releaseDisableSleepAsyncIfOwned()
+            refreshExternalSleepState()
+            return
+        }
+
         switch saved {
         case .system:
             releaseAllAssertions()
@@ -209,7 +242,13 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
             releaseDisableSleepAsyncIfOwned()
             applyAssertionsAndCommit(.displays, persist: false)
         case .closedLid:
-            if Self.isSleepDisabled() {
+            if let pct = Self.batteryPercent(), pct < Self.minBatteryPercentForClosedLid {
+                // Don't re-enter Lid Closed while battery is critically low.
+                UserDefaults.standard.set(Mode.system.rawValue, forKey: Self.modeKey)
+                releaseAllAssertions()
+                releaseDisableSleepAsyncIfOwned()
+                lastError = "Lid Closed paused because battery is at \(pct) % (< \(Self.minBatteryPercentForClosedLid) %)."
+            } else if Self.isSleepDisabled() {
                 externalSleepDisabled = !ownsDisableSleep
                 systemSleepDisabledExternally = false
                 applyAssertionsAndCommit(.closedLid, persist: false)
@@ -217,12 +256,16 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
                 setMode(.closedLid)
             }
         }
+        updateBatteryMonitor()
         refreshExternalSleepState()
     }
 
     /// Quit: release all power assertions and undo `disablesleep` if Backlit turned it on.
     /// The remembered mode stays saved for the next launch.
     func restoreSystemDefault() {
+        batteryTimer?.invalidate()
+        batteryTimer = nil
+        lowBatteryWarning = nil
         releaseAllAssertions()
         _ = releaseDisableSleepBlocking()
         externalSleepDisabled = false
@@ -238,6 +281,53 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
             applyAssertionsAndCommit(mode, persist: false)
         }
         refreshExternalSleepState()
+    }
+
+    private func updateBatteryMonitor() {
+        batteryTimer?.invalidate()
+        batteryTimer = nil
+        checkBatterySafety()
+        guard mode == .closedLid else {
+            lowBatteryWarning = nil
+            return
+        }
+        let timer = Timer(timeInterval: 30.0, repeats: true) { _ in
+            Task { @MainActor in
+                KeepAwakeService.shared.checkBatterySafety()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        batteryTimer = timer
+    }
+
+    private func checkBatterySafety() {
+        guard mode == .closedLid else {
+            lowBatteryWarning = nil
+            return
+        }
+        if let pct = Self.batteryPercent(), pct < Self.minBatteryPercentForClosedLid {
+            lowBatteryWarning = "Battery is low (\(pct) %) — switch to System before closing the lid so macOS Low Power Sleep doesn't collide with SleepDisabled."
+        } else {
+            lowBatteryWarning = nil
+        }
+    }
+
+    /// Returns the internal battery charge percentage (0…100), or nil on desktops
+    /// (Macs without an internal battery).
+    nonisolated static func batteryPercent() -> Int? {
+        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef]
+        else { return nil }
+        for item in list {
+            guard let desc = IOPSGetPowerSourceDescription(blob, item)?.takeUnretainedValue() as? [String: Any],
+                  (desc[kIOPSTypeKey] as? String) == kIOPSInternalBatteryType,
+                  let current = desc[kIOPSCurrentCapacityKey] as? Int,
+                  let maxCap = desc[kIOPSMaxCapacityKey] as? Int,
+                  maxCap > 0
+            else { continue }
+            return Int((Double(current) / Double(maxCap) * 100.0).rounded())
+        }
+        return nil
     }
 
     private func applyAssertionsAndCommit(_ newMode: Mode, persist: Bool) {

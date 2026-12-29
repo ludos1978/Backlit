@@ -99,3 +99,10 @@
 - **Cause:** On Apple Silicon, `PreventSystemSleep` only prevents idle sleep on AC power. Closing the lid triggers a hardware clamshell sleep event in `IOPMrootDomain` that overrides all user-space IOPM assertions unless an external display + power + HID are connected.
 - **Fix:** Use `pmset -a disablesleep 1` / `0` via an async child `osascript` process (so the menu doesn't freeze), track ownership (`fd.keepAwake.sleepDisabledByBacklit`), undo it on quit and after a crash, and never modify a `SleepDisabled 1` that was already set externally. For *Screens*, hold both `PreventUserIdleDisplaySleep` and `PreventUserIdleSystemSleep` so manual screen lock doesn't allow idle system sleep.
 - **Date:** 2026-12-29
+
+### L-033: `SleepDisabled 1` + critically low battery triggers `Low Power Sleep` hibernation panic on lid reopen
+
+- **Symptom:** Closing the lid with `pmset -a disablesleep 1` active at 8 % charge (just after a 2 % critical battery warning on a slow charger) and reopening 1 s later left the MacBook Pro (M2 Max, macOS 26.6.2) completely black and unresponsive until a 10 s forced power-off. Panic report: `iBoot Panic: hibernate_load_image_preflight: failed to validate header signature (xnu panic on entry)`.
+- **Cause:** `pmset -a disablesleep 1` suppresses normal/clamshell sleep, NOT emergency `Low Power Sleep` hibernation. Reopening the lid mid-hibernation (`IOMFB_daemon` / Bluetooth sleep notifications still in flight) interrupted the sleepimage write and hung/panicked iBoot.
+- **Fix:** (1) Enforce a 15 % battery minimum (`IOPSCopyPowerSourcesInfo`) before enabling *Lid Closed*, and warn if charge drops below 15 % while active; (2) never restore *Lid Closed* after an unclean exit (`!AppDelegate.previousExitWasClean`) — reset to *System* and clean up owned `disablesleep`.
+- **Date:** 2026-12-29
