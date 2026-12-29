@@ -10,10 +10,12 @@ import IOKit.pwr_mgt
 /// - `.displays`: keeps screens and the Mac awake indefinitely with no timeout
 ///   (IOPM `PreventUserIdleDisplaySleep` + `PreventUserIdleSystemSleep`, like
 ///   `caffeinate -di`; no administrator password needed; closing the lid still sleeps).
-/// - `.closedLid`: keeps the Mac awake even when the lid is closed with no external
-///   display (`pmset -a disablesleep 1`, plus both IOPM assertions so open/external
-///   displays don't time out either). On Apple Silicon, IOPM assertions alone
-///   (`caffeinate -s` / `PreventSystemSleep`) cannot override lid-closed sleep.
+/// - `.closedLid`: keeps the computer active even when the screen dims/turns off
+///   or the lid is closed with no external display (`pmset -a disablesleep 1` +
+///   `PreventUserIdleSystemSleep`, without `PreventUserIdleDisplaySleep` so the
+///   display can dim or sleep normally while the Mac stays active). On Apple
+///   Silicon, IOPM assertions alone (`caffeinate -s` / `PreventSystemSleep`)
+///   cannot override lid-closed sleep.
 ///
 /// The chosen mode is remembered (`fd.keepAwake.mode`) and restored at launch.
 /// `disablesleep` is a system-wide setting that survives Backlit, so Backlit tracks
@@ -39,7 +41,7 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
             switch self {
             case .system:    return "Normal macOS sleep — no keep-awake assertions and system sleep enabled"
             case .displays:  return "Keeps screens and the Mac awake indefinitely (no timeout); closing the lid still sleeps"
-            case .closedLid: return "Keeps the Mac awake even with the lid closed and no external display (uses pmset disablesleep; asks for an administrator password)"
+            case .closedLid: return "Keeps the Mac active even with the screen off or lid closed (displays can still dim/sleep; uses pmset disablesleep)"
             }
         }
 
@@ -48,11 +50,14 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
             switch self {
             case .system:
                 return []
-            case .displays, .closedLid:
+            case .displays:
                 return [
                     kIOPMAssertPreventUserIdleDisplaySleep,
                     kIOPMAssertPreventUserIdleSystemSleep
                 ]
+            case .closedLid:
+                // Keep the system active indefinitely while allowing displays to dim or turn off.
+                return [kIOPMAssertPreventUserIdleSystemSleep]
             }
         }
     }
