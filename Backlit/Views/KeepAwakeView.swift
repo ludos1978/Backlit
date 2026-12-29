@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Keep-awake mode picker: System (default) / Screens / Lid Closed.
+/// Keep-awake mode picker: System (normal sleep) / Screens (no timeout) / Lid Closed.
 struct KeepAwakeView: View {
     @ObservedObject private var service = KeepAwakeService.shared
 
@@ -18,9 +18,9 @@ struct KeepAwakeView: View {
             } else if let error = service.lastError {
                 HintRow(text: error, systemImage: "exclamationmark.triangle.fill", color: .red)
             } else if service.mode == .closedLid && service.externalSleepDisabled {
-                HintRow(text: "Sleep was already disabled outside Backlit — staying awake with lid closed (Backlit will leave that setting alone on quit).")
+                HintRow(text: "Mac stays awake with the lid closed (SleepDisabled was already active outside Backlit; switching to System will re-enable normal sleep).")
             } else if service.mode != .closedLid && service.systemSleepDisabledExternally {
-                HintRow(text: "macOS sleep is currently disabled outside Backlit — click here to re-enable normal sleep.",
+                HintRow(text: "macOS SleepDisabled is currently ON (set outside Backlit) — click here to restore normal sleep.",
                         systemImage: "exclamationmark.triangle.fill", color: .orange) {
                     service.enableSystemSleep()
                 }
