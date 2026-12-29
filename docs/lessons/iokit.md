@@ -92,3 +92,10 @@
   vendor/product keys, and finally sorted-index assignment with `mappingWarning`.
 - **Not usable**: `CGDisplayCreateUUIDFromDisplayID` returns a CG-generated UUID
   (e.g. `C3C64FBC-…`) that appears nowhere in the IORegistry, so it cannot be used as the link.
+
+### L-032: `PreventSystemSleep` (`caffeinate -s`) does NOT prevent closed-lid sleep on Apple Silicon
+
+- **Symptom:** Keep Awake *Lid Closed* holds `IOPMAssertionCreateWithName("PreventSystemSleep", ...)`, yet closing the MacBook lid without an external display still puts the Mac to sleep (and on battery power `pmset -g assertions` shows `PreventSystemSleep: 0` even while the assertion is held).
+- **Cause:** On Apple Silicon, `PreventSystemSleep` only prevents idle sleep on AC power. Closing the lid triggers a hardware clamshell sleep event in `IOPMrootDomain` that overrides all user-space IOPM assertions unless an external display + power + HID are connected.
+- **Fix:** Use `pmset -a disablesleep 1` / `0` via an async child `osascript` process (so the menu doesn't freeze), track ownership (`fd.keepAwake.sleepDisabledByBacklit`), undo it on quit and after a crash, and never modify a `SleepDisabled 1` that was already set externally. For *Screens*, hold both `PreventUserIdleDisplaySleep` and `PreventUserIdleSystemSleep` so manual screen lock doesn't allow idle system sleep.
+- **Date:** 2026-12-29

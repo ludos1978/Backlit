@@ -34,7 +34,7 @@ and provide high-level APIs for Views/ViewModels.
 | NotchOverlayManager.swift | Notch mask overlay |
 | SettingsService.swift | UserDefaults persistence |
 | UpdateService.swift | App update detection |
-| KeepAwakeService.swift | Keep Awake modes (IOPM assertions, like caffeinate — no admin) |
+| KeepAwakeService.swift | Keep Awake modes (IOPM display+system assertions for Screens; async `pmset disablesleep` for Lid Closed) |
 | LaunchService.swift | Launch at login |
 | CGHelpers.swift | Timeout wrapper for blocking CG calls |
 

@@ -12,8 +12,13 @@ struct KeepAwakeView: View {
                              options: KeepAwakeService.Mode.allCases, title: \.title,
                              accent: service.mode == .system ? .secondary : .brown,
                              help: service.mode.help)
-            if let error = service.lastError {
+                .disabled(service.isBusy)
+            if service.isBusy {
+                HintRow(text: "Waiting for the administrator password…", systemImage: "lock.fill", color: .secondary)
+            } else if let error = service.lastError {
                 HintRow(text: error, systemImage: "exclamationmark.triangle.fill", color: .red)
+            } else if service.mode == .closedLid && service.externalSleepDisabled {
+                HintRow(text: "Sleep was already disabled outside Backlit — staying awake with lid closed (Backlit will leave that setting alone on quit).")
             } else if service.mode != .system {
                 HintRow(text: service.mode.help)
             }

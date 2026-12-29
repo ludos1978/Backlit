@@ -1,16 +1,22 @@
 import Foundation
+import AppKit
 import IOKit.pwr_mgt
 
-/// Keep-awake modes, built on IOPM power assertions like `caffeinate` — no
-/// administrator rights, no system setting changed. macOS drops the assertions
-/// when Backlit quits or crashes, so nothing is ever left behind.
-/// - `.system`: no assertion — macOS sleeps with its own settings.
-/// - `.displays`: screens (and so the Mac) don't sleep on idle (`caffeinate -d`).
-/// - `.closedLid`: additionally the Mac doesn't sleep at all, even with the lid
-///   closed and no external display (`caffeinate -s`). macOS honours this only on
-///   the power adapter; on battery, closing the lid still sleeps.
+/// Keep-awake modes:
+/// - `.system`: no influence — macOS sleeps with its own settings.
+/// - `.displays`: screens and the Mac don't sleep on idle (IOPM assertions:
+///   `PreventUserIdleDisplaySleep` + `PreventUserIdleSystemSleep`, like
+///   `caffeinate -di`, no administrator password needed).
+/// - `.closedLid`: additionally keeps the Mac awake with the lid closed and no
+///   external display (`pmset -a disablesleep 1`, needs an administrator password).
+///   On Apple Silicon, IOPM power assertions (`caffeinate -s` / `PreventSystemSleep`)
+///   do NOT override the hardware lid-closed sleep trigger without an external display,
+///   so `pmset disablesleep` is required.
 ///
 /// The chosen mode is remembered (`fd.keepAwake.mode`) and restored at launch.
+/// `disablesleep` is a system-wide setting that survives Backlit, so Backlit tracks
+/// whether it turned it on (`fd.keepAwake.sleepDisabledByBacklit`), undoes it on
+/// switch/quit/crash recovery, and never touches a `disablesleep` set externally.
 @MainActor
 final class KeepAwakeService: ObservableObject, @unchecked Sendable {
     static let shared = KeepAwakeService()
@@ -30,82 +36,255 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
         var help: String {
             switch self {
             case .system:    return "macOS sleeps with its own settings"
-            case .displays:  return "Screens (and the Mac) stay awake while Backlit runs"
-            case .closedLid: return "The Mac stays awake even with the lid closed and no external display — on the power adapter only (macOS ignores this on battery)"
+            case .displays:  return "Screens and the Mac stay awake while Backlit runs"
+            case .closedLid: return "The Mac stays awake even with the lid closed and no external display (uses pmset disablesleep; asks for an administrator password)"
             }
         }
 
         /// IOPM assertion types held in this mode.
         fileprivate var assertionTypes: [String] {
             switch self {
-            case .system:    return []
-            case .displays:  return [kIOPMAssertPreventUserIdleDisplaySleep]
-            // "PreventSystemSleep" is what `caffeinate -s` asserts (the SDK constant is
-            // marked deprecated, but powerd still honours it on AC power).
-            case .closedLid: return [kIOPMAssertPreventUserIdleDisplaySleep, "PreventSystemSleep"]
+            case .system:
+                return []
+            case .displays, .closedLid:
+                return [
+                    kIOPMAssertPreventUserIdleDisplaySleep,
+                    kIOPMAssertPreventUserIdleSystemSleep
+                ]
             }
         }
     }
 
     @Published private(set) var mode: Mode = .system
-    /// Last failure, shown under the picker.
+    /// Last failure (e.g. password prompt cancelled), shown under the picker.
     @Published private(set) var lastError: String?
+    /// True while the administrator password prompt is open (the picker is disabled).
+    @Published private(set) var isBusy = false
+    /// True when `.closedLid` is active using a `SleepDisabled 1` that was already
+    /// enabled outside Backlit (so Backlit won't prompt or turn it off on quit).
+    @Published private(set) var externalSleepDisabled = false
 
     private var assertions: [String: IOPMAssertionID] = [:]
     private static let modeKey = "fd.keepAwake.mode"
-    /// Set by versions that used `pmset -a disablesleep` (≤ 0.8.1).
-    private static let legacyOwnsDisableSleepKey = "fd.keepAwake.sleepDisabledByBacklit"
+    private static let ownsDisableSleepKey = "fd.keepAwake.sleepDisabledByBacklit"
+
+    private var ownsDisableSleep: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.ownsDisableSleepKey) }
+        set {
+            if newValue { UserDefaults.standard.set(true, forKey: Self.ownsDisableSleepKey) }
+            else { UserDefaults.standard.removeObject(forKey: Self.ownsDisableSleepKey) }
+        }
+    }
 
     private init() {}
 
+    /// Switches mode. Changes that need `pmset` run `osascript` in a separate
+    /// process so the menu stays responsive while the password prompt is open.
     func setMode(_ newMode: Mode) {
-        guard newMode != mode else { return }
-        apply(newMode)
-        UserDefaults.standard.set(newMode.rawValue, forKey: Self.modeKey)
+        guard newMode != mode, !isBusy else { return }
+        lastError = nil
+
+        let sleepAlreadyDisabled = Self.isSleepDisabled()
+        let command: String?
+        if newMode == .closedLid {
+            // Only flip it (and own it) if it isn't already on.
+            command = sleepAlreadyDisabled ? nil : "pmset -a disablesleep 1"
+        } else if mode == .closedLid, ownsDisableSleep, sleepAlreadyDisabled {
+            command = "pmset -a disablesleep 0"
+        } else {
+            command = nil
+        }
+
+        guard let command else {
+            if newMode == .closedLid {
+                externalSleepDisabled = sleepAlreadyDisabled && !ownsDisableSleep
+            } else {
+                if mode == .closedLid { ownsDisableSleep = false }
+                externalSleepDisabled = false
+            }
+            applyAssertionsAndCommit(newMode, persist: true)
+            return
+        }
+
+        isBusy = true
+        Task {
+            let err = await Self.runPrivilegedAsync(command)
+            isBusy = false
+            if let err {
+                lastError = err
+                return
+            }
+            ownsDisableSleep = (newMode == .closedLid)
+            externalSleepDisabled = false
+            applyAssertionsAndCommit(newMode, persist: true)
+        }
     }
 
-    /// Launch: restores the remembered mode.
+    /// Launch: restores the remembered mode. Cleans up a `disablesleep` left on by
+    /// a crashed session unless `.closedLid` is still wanted (then it is kept).
     func restoreAtLaunch() {
-        cleanUpLegacyDisableSleep()
         let saved = Mode(rawValue: UserDefaults.standard.string(forKey: Self.modeKey) ?? "") ?? .system
-        if saved != .system { apply(saved) }
+        switch saved {
+        case .system:
+            releaseDisableSleepAsyncIfOwned()
+        case .displays:
+            releaseDisableSleepAsyncIfOwned()
+            applyAssertionsAndCommit(.displays, persist: false)
+        case .closedLid:
+            if Self.isSleepDisabled() {
+                externalSleepDisabled = !ownsDisableSleep
+                applyAssertionsAndCommit(.closedLid, persist: false)
+            } else {
+                setMode(.closedLid)
+            }
+        }
     }
 
-    /// Quit: release everything (macOS would do it anyway). The mode stays remembered.
+    /// Quit: release power assertions and undo `disablesleep` if Backlit turned it on.
+    /// The remembered mode stays saved for the next launch.
     func restoreSystemDefault() {
-        apply(.system)
+        releaseAllAssertions()
+        _ = releaseDisableSleepBlocking()
+        externalSleepDisabled = false
+        mode = .system
     }
 
     // MARK: - Private
 
-    private func apply(_ newMode: Mode) {
+    private func applyAssertionsAndCommit(_ newMode: Mode, persist: Bool) {
         lastError = nil
         let wanted = Set(newMode.assertionTypes)
+
+        // Release assertions no longer needed.
         for (type, id) in assertions where !wanted.contains(type) {
             IOPMAssertionRelease(id)
             assertions[type] = nil
         }
+
+        // Acquire missing assertions; roll back newly added ones on failure.
+        var added: [String] = []
         for type in wanted where assertions[type] == nil {
             var id: IOPMAssertionID = 0
-            let result = IOPMAssertionCreateWithName(type as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                                                     "Backlit: keep awake" as CFString, &id)
+            let result = IOPMAssertionCreateWithName(
+                type as CFString,
+                IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                "Backlit: keep awake" as CFString,
+                &id
+            )
             if result == kIOReturnSuccess {
                 assertions[type] = id
+                added.append(type)
             } else {
+                for addedType in added {
+                    if let addedID = assertions.removeValue(forKey: addedType) {
+                        IOPMAssertionRelease(addedID)
+                    }
+                }
                 lastError = "Could not keep the Mac awake (error \(result))"
+                return
             }
         }
+
         mode = newMode
+        if persist {
+            UserDefaults.standard.set(newMode.rawValue, forKey: Self.modeKey)
+        }
     }
 
-    /// Older versions turned on `pmset disablesleep` for Lid Closed and undid it on
-    /// quit. If one crashed with it on, undo it once (asks for the password one last time).
-    private func cleanUpLegacyDisableSleep() {
-        let d = UserDefaults.standard
-        guard d.bool(forKey: Self.legacyOwnsDisableSleepKey) else { return }
-        d.removeObject(forKey: Self.legacyOwnsDisableSleepKey)
+    private func releaseAllAssertions() {
+        for (_, id) in assertions {
+            IOPMAssertionRelease(id)
+        }
+        assertions.removeAll()
+    }
+
+    /// Non-blocking launch cleanup when a previous session crashed with `disablesleep 1`.
+    private func releaseDisableSleepAsyncIfOwned() {
+        guard ownsDisableSleep else { return }
+        guard Self.isSleepDisabled() else {
+            ownsDisableSleep = false
+            return
+        }
+        isBusy = true
+        Task {
+            let err = await Self.runPrivilegedAsync("pmset -a disablesleep 0")
+            isBusy = false
+            if let err {
+                lastError = "Previous session left sleep disabled: \(err)"
+            } else {
+                ownsDisableSleep = false
+            }
+        }
+    }
+
+    /// Blocking quit cleanup: turns `disablesleep` off if Backlit turned it on.
+    private func releaseDisableSleepBlocking() -> String? {
+        guard ownsDisableSleep else { return nil }
+        if Self.isSleepDisabled(), let err = Self.runPrivilegedBlocking("pmset -a disablesleep 0") {
+            return err
+        }
+        ownsDisableSleep = false
+        return nil
+    }
+
+    /// `pmset -g` reports "SleepDisabled 1" while `disablesleep` is active.
+    static func isSleepDisabled() -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        process.arguments = ["-g"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return false }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let output = String(decoding: data, as: UTF8.self)
+        return output.split(separator: "\n").contains {
+            let parts = $0.split(whereSeparator: \.isWhitespace)
+            return parts.count >= 2 && parts[0] == "SleepDisabled" && parts[1] == "1"
+        }
+    }
+
+    /// Runs a fixed `pmset` command with administrator privileges in a child `osascript`
+    /// process so the menu stays responsive while the password dialog is open.
+    private static func runPrivilegedAsync(_ command: String) async -> String? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                process.arguments = ["-e", "do shell script \"\(command)\" with administrator privileges"]
+                let errPipe = Pipe()
+                process.standardOutput = FileHandle.nullDevice
+                process.standardError = errPipe
+                do {
+                    try process.run()
+                } catch {
+                    continuation.resume(returning: "Could not start osascript: \(error.localizedDescription)")
+                    return
+                }
+                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                if process.terminationStatus == 0 {
+                    continuation.resume(returning: nil)
+                } else {
+                    let msg = String(decoding: errData, as: UTF8.self)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let friendly = msg.localizedCaseInsensitiveContains("cancel") || msg.contains("-128")
+                        ? "Password prompt cancelled"
+                        : "pmset failed: \(msg.isEmpty ? "exit \(process.terminationStatus)" : msg)"
+                    continuation.resume(returning: friendly)
+                }
+            }
+        }
+    }
+
+    /// Blocking variant used only during `applicationWillTerminate`.
+    private static func runPrivilegedBlocking(_ command: String) -> String? {
         var error: NSDictionary?
-        NSAppleScript(source: "do shell script \"pmset -a disablesleep 0\" with administrator privileges")?
+        NSAppleScript(source: "do shell script \"\(command)\" with administrator privileges")?
             .executeAndReturnError(&error)
+        guard let error else { return nil }
+        let msg = error[NSAppleScript.errorMessage] as? String ?? "unknown error"
+        return msg.localizedCaseInsensitiveContains("cancel") ? "Password prompt cancelled" : "pmset failed: \(msg)"
     }
 }
