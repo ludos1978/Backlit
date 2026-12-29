@@ -19,9 +19,15 @@ struct KeepAwakeView: View {
                 HintRow(text: error, systemImage: "exclamationmark.triangle.fill", color: .red)
             } else if service.mode == .closedLid && service.externalSleepDisabled {
                 HintRow(text: "Sleep was already disabled outside Backlit — staying awake with lid closed (Backlit will leave that setting alone on quit).")
+            } else if service.mode != .closedLid && service.systemSleepDisabledExternally {
+                HintRow(text: "macOS sleep is currently disabled outside Backlit — click here to re-enable normal sleep.",
+                        systemImage: "exclamationmark.triangle.fill", color: .orange) {
+                    service.enableSystemSleep()
+                }
             } else if service.mode != .system {
                 HintRow(text: service.mode.help)
             }
         }
+        .onAppear { service.refreshExternalSleepState() }
     }
 }

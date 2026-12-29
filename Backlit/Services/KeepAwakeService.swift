@@ -63,6 +63,8 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
     /// True when `.closedLid` is active using a `SleepDisabled 1` that was already
     /// enabled outside Backlit (so Backlit won't prompt or turn it off on quit).
     @Published private(set) var externalSleepDisabled = false
+    /// True when macOS currently has `SleepDisabled 1` set outside Backlit.
+    @Published private(set) var systemSleepDisabledExternally = false
 
     private var assertions: [String: IOPMAssertionID] = [:]
     private static let modeKey = "fd.keepAwake.mode"
@@ -98,9 +100,11 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
         guard let command else {
             if newMode == .closedLid {
                 externalSleepDisabled = sleepAlreadyDisabled && !ownsDisableSleep
+                systemSleepDisabledExternally = externalSleepDisabled
             } else {
                 if mode == .closedLid { ownsDisableSleep = false }
                 externalSleepDisabled = false
+                systemSleepDisabledExternally = sleepAlreadyDisabled && !ownsDisableSleep
             }
             applyAssertionsAndCommit(newMode, persist: true)
             return
@@ -116,7 +120,40 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
             }
             ownsDisableSleep = (newMode == .closedLid)
             externalSleepDisabled = false
+            systemSleepDisabledExternally = false
             applyAssertionsAndCommit(newMode, persist: true)
+        }
+    }
+
+    /// Re-checks `pmset -g` off the main thread so the UI notices external
+    /// `SleepDisabled 1` changes (e.g. from Terminal or another tool).
+    func refreshExternalSleepState() {
+        Task {
+            let disabled = await Task.detached(priority: .utility) { Self.isSleepDisabled() }.value
+            let owned = self.ownsDisableSleep
+            self.systemSleepDisabledExternally = disabled && !owned
+            if self.mode == .closedLid {
+                self.externalSleepDisabled = disabled && !owned
+            }
+        }
+    }
+
+    /// Explicitly turns off an externally-set `SleepDisabled 1` when the user
+    /// clicks the warning in KeepAwakeView.
+    func enableSystemSleep() {
+        guard !isBusy else { return }
+        lastError = nil
+        isBusy = true
+        Task {
+            let err = await Self.runPrivilegedAsync("pmset -a disablesleep 0")
+            isBusy = false
+            if let err {
+                lastError = err
+                return
+            }
+            ownsDisableSleep = false
+            externalSleepDisabled = false
+            systemSleepDisabledExternally = false
         }
     }
 
@@ -133,11 +170,13 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
         case .closedLid:
             if Self.isSleepDisabled() {
                 externalSleepDisabled = !ownsDisableSleep
+                systemSleepDisabledExternally = externalSleepDisabled
                 applyAssertionsAndCommit(.closedLid, persist: false)
             } else {
                 setMode(.closedLid)
             }
         }
+        refreshExternalSleepState()
     }
 
     /// Quit: release power assertions and undo `disablesleep` if Backlit turned it on.
@@ -228,7 +267,7 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
     }
 
     /// `pmset -g` reports "SleepDisabled 1" while `disablesleep` is active.
-    static func isSleepDisabled() -> Bool {
+    nonisolated static func isSleepDisabled() -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
         process.arguments = ["-g"]
@@ -279,12 +318,27 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
     }
 
     /// Blocking variant used only during `applicationWillTerminate`.
+    /// Uses `/usr/bin/osascript` via `Process` (not in-process `NSAppleScript`)
+    /// so it works cleanly under Hardened Runtime without AppleEvents entitlements.
     private static func runPrivilegedBlocking(_ command: String) -> String? {
-        var error: NSDictionary?
-        NSAppleScript(source: "do shell script \"\(command)\" with administrator privileges")?
-            .executeAndReturnError(&error)
-        guard let error else { return nil }
-        let msg = error[NSAppleScript.errorMessage] as? String ?? "unknown error"
-        return msg.localizedCaseInsensitiveContains("cancel") ? "Password prompt cancelled" : "pmset failed: \(msg)"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", "do shell script \"\(command)\" with administrator privileges"]
+        let errPipe = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errPipe
+        do {
+            try process.run()
+        } catch {
+            return "Could not start osascript: \(error.localizedDescription)"
+        }
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        if process.terminationStatus == 0 { return nil }
+        let msg = String(decoding: errData, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return msg.localizedCaseInsensitiveContains("cancel") || msg.contains("-128")
+            ? "Password prompt cancelled"
+            : "pmset failed: \(msg.isEmpty ? "exit \(process.terminationStatus)" : msg)"
     }
 }

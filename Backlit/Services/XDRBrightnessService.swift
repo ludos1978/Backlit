@@ -144,21 +144,20 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
 
     private func start() {
         isStarting = true
-        // Enabling with a near-zero level (left over from dragging the quick
-        // slider to the bottom) would visibly do nothing — default to full boost.
-        if level < 0.05 { level = 1.0 }
         GammaService.shared.setXDRContrast(contrast)
         startedAt = Date()
-        // An SDR-limited preset ("Apple Display (P3-500 nits)") leaves no headroom:
-        // switch to the XDR preset while XDR is on (restored in stop()).
-        for screen in eligibleScreens { DisplayPresetService.shared.switchToXDRPresetIfLimited(screen.displayID) }
+        // rebuildOverlays() also switches SDR-limited presets (P3-500 nits → XDR)
+        // before pinning the EDR trigger windows.
         rebuildOverlays()
         pollTimer?.invalidate()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+        let timer = Timer(timeInterval: 1.0, repeats: true) { _ in
             Task { @MainActor in
                 XDRBrightnessService.shared.updateBoosts()
             }
         }
+        // .common mode keeps the poll ticking while menus or sliders are actively tracked.
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,

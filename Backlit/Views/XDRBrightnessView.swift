@@ -23,6 +23,9 @@ struct XDRBrightnessView: View {
                     get: { service.isEnabled },
                     set: { newValue in
                         service.pushUndoSnapshot()
+                        // Turning on via the switch when level was left near zero
+                        // would visibly do nothing — default to full boost.
+                        if newValue && service.level < 0.05 { service.level = 1.0 }
                         service.isEnabled = newValue
                     }
                 ))
