@@ -34,7 +34,7 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
     /// Minimum battery percentage required to enable Lid Closed mode safely.
     /// Below this threshold macOS may still force emergency Low Power Sleep
     /// hibernation on lid close even when `SleepDisabled 1` is set.
-    static let minBatteryPercentForClosedLid = 15
+    nonisolated static let minBatteryPercentForClosedLid = 15
 
     enum Mode: String, CaseIterable, Identifiable {
         case system, displays, closedLid
@@ -118,8 +118,8 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
         guard newMode != mode, !isBusy else { return }
         lastError = nil
 
-        if newMode == .closedLid, let pct = Self.batteryPercent(), pct < Self.minBatteryPercentForClosedLid {
-            lastError = "Battery is at \(pct) % — charge above \(Self.minBatteryPercentForClosedLid) % before using Lid Closed (macOS Low Power Sleep can crash on lid close with SleepDisabled)."
+        if newMode == .closedLid, let reason = Self.lowBatteryBlockReason() {
+            lastError = reason
             return
         }
 
@@ -242,12 +242,12 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
             releaseDisableSleepAsyncIfOwned()
             applyAssertionsAndCommit(.displays, persist: false)
         case .closedLid:
-            if let pct = Self.batteryPercent(), pct < Self.minBatteryPercentForClosedLid {
+            if Self.lowBatteryBlockReason() != nil {
                 // Don't re-enter Lid Closed while battery is critically low.
                 UserDefaults.standard.set(Mode.system.rawValue, forKey: Self.modeKey)
                 releaseAllAssertions()
                 releaseDisableSleepAsyncIfOwned()
-                lastError = "Lid Closed paused because battery is at \(pct) % (< \(Self.minBatteryPercentForClosedLid) %)."
+                lastError = "Lid Closed paused because battery is low (< \(Self.minBatteryPercentForClosedLid) % or macOS low-battery warning active)."
             } else if Self.isSleepDisabled() {
                 externalSleepDisabled = !ownsDisableSleep
                 systemSleepDisabledExternally = false
@@ -305,11 +305,25 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
             lowBatteryWarning = nil
             return
         }
-        if let pct = Self.batteryPercent(), pct < Self.minBatteryPercentForClosedLid {
-            lowBatteryWarning = "Battery is low (\(pct) %) — switch to System before closing the lid so macOS Low Power Sleep doesn't collide with SleepDisabled."
+        if Self.lowBatteryBlockReason() != nil {
+            let pctText = Self.batteryPercent().map { "\($0) %" } ?? "low"
+            lowBatteryWarning = "Battery is low (\(pctText)) — switch to System before closing the lid so macOS Low Power Sleep doesn't collide with SleepDisabled."
         } else {
             lowBatteryWarning = nil
         }
+    }
+
+    /// Returns a user-facing reason why Lid Closed is unsafe right now, or nil if safe.
+    /// Checks both percentage (< 15 %) and macOS's own low-battery warning level
+    /// (which can fire earlier on aged batteries).
+    nonisolated static func lowBatteryBlockReason() -> String? {
+        if let pct = batteryPercent(), pct < minBatteryPercentForClosedLid {
+            return "Battery is at \(pct) % — charge above \(minBatteryPercentForClosedLid) % before using Lid Closed (macOS Low Power Sleep can crash on lid close with SleepDisabled)."
+        }
+        if IOPSGetBatteryWarningLevel() != kIOPSLowBatteryWarningNone {
+            return "macOS low-battery warning is active — charge the Mac before using Lid Closed."
+        }
+        return nil
     }
 
     /// Returns the internal battery charge percentage (0…100), or nil on desktops

@@ -27,6 +27,7 @@ struct DisplayPreset: Codable, Identifiable {
     // App-level state, optional for backward compatibility with older presets
     var xdrEnabled: Bool?          // XDR brightness mode on/off
     var xdrLevel: Double?          // XDR boost strength 0-1
+    var xdrContrast: Double?       // XDR contrast curve 0-1 (nil = older preset)
     var increaseContrast: Bool?    // accessibility "Increase contrast"
     var displayContrast: Double?   // accessibility "Display Contrast" 0-1
     var restoresArrangement: Bool? // legacy (older presets) — ignored: presets never change the layout

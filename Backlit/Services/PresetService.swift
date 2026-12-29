@@ -77,6 +77,8 @@ final class PresetService: ObservableObject, @unchecked Sendable {
             if enabled != XDRBrightnessService.shared.isEnabled { return true }
             if enabled, let level = preset.xdrLevel,
                abs(level - XDRBrightnessService.shared.level) > 0.005 { return true }
+            if enabled, let contrast = preset.xdrContrast,
+               abs(contrast - XDRBrightnessService.shared.contrast) > 0.005 { return true }
         }
         if let ic = preset.increaseContrast, ic != AccessibilityService.shared.increaseContrast { return true }
         if let ad = preset.adaptiveBrightnessEnabled, ad != AdaptiveBrightnessService.shared.isEnabled { return true }
@@ -231,6 +233,9 @@ final class PresetService: ObservableObject, @unchecked Sendable {
         if let level = preset.xdrLevel, settings.isAuthoritative(.xdr) {
             XDRBrightnessService.shared.level = level
         }
+        if let contrast = preset.xdrContrast, settings.isAuthoritative(.xdr) {
+            XDRBrightnessService.shared.contrast = contrast
+        }
         if let enabled = preset.xdrEnabled, settings.isAuthoritative(.xdr), XDRBrightnessService.shared.isEnabled != enabled {
             XDRBrightnessService.shared.isEnabled = enabled
         }
@@ -269,6 +274,7 @@ final class PresetService: ObservableObject, @unchecked Sendable {
         preset.adaptiveBrightnessEnabled = AdaptiveBrightnessService.shared.isEnabled
         preset.xdrEnabled = XDRBrightnessService.shared.isEnabled
         preset.xdrLevel = XDRBrightnessService.shared.level
+        preset.xdrContrast = XDRBrightnessService.shared.contrast
         preset.increaseContrast = AccessibilityService.shared.increaseContrast
         preset.displayContrast = AccessibilityService.shared.displayContrast
         return preset
