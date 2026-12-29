@@ -59,6 +59,19 @@ final class DisplayPresetService: @unchecked Sendable {
         return preset(displayID, active)?["PresetName"] as? String
     }
 
+    /// True if this panel exposes at least one XDR preset (potential headroom ≥ 8).
+    /// Lets XDR stay available even while the user has a reference SDR preset active
+    /// (e.g. sRGB / Photography, which report potential EDR = 1).
+    func hasXDRPreset(_ displayID: CGDirectDisplayID) -> Bool {
+        guard isAvailable, let count = Self.getCount?(displayID), count > 0 else { return false }
+        for i in 0..<count {
+            if let p = preset(displayID, i), potential(p) >= Self.xdrPotentialHeadroom {
+                return true
+            }
+        }
+        return false
+    }
+
     /// If the active preset caps HDR at SDR white, switch to the panel's XDR preset
     /// and remember the old one. Returns true when it switched.
     @discardableResult

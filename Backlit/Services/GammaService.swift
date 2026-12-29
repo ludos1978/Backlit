@@ -149,21 +149,28 @@ final class GammaService: @unchecked Sendable {
     /// display's extended range active.
     private var xdrBoosts: [CGDirectDisplayID: Double] = [:]
 
-    /// Tone-curve exponent applied together with the XDR boost (1.0 = plain linear
-    /// scaling). A uniform ×1.6 lifts shadows and midtones as much as white and
-    /// looks flat; an exponent > 1 keeps darks closer to SDR and gives the extra
-    /// brightness mostly to highlights. Set by XDRBrightnessService (contrast).
-    private var xdrExponent: Double = 1.0
+    /// Contrast shaping power applied to the XDR extra gain (0.0 = plain linear
+    /// scaling `value * boost`; higher values shift the extra brightness toward
+    /// highlights while keeping shadows at or above normal SDR).
+    ///
+    /// Using `value * (1 + (boost - 1) * pow(value, power))` avoids the shadow-
+    /// crushing bug of `boost * pow(value, e)`, which darkened dark/mid tones below
+    /// SDR whenever `level` was low or `contrast` was high.
+    private var xdrContrastPower: Double = 0.0
 
-    func setXDRContrastExponent(_ exponent: Double) {
-        adjustmentsLock.withLock { xdrExponent = max(1.0, exponent) }
+    func setXDRContrast(_ contrast: Double) {
+        let clamped = min(max(contrast, 0.0), 1.0)
+        adjustmentsLock.withLock { xdrContrastPower = 2.0 * clamped }
     }
 
     /// Maps a 0…1 table value through the XDR boost curve.
+    /// Always >= `value` (never darkens below SDR), continuous at `boost == 1.0`,
+    /// strictly monotonic, and reaches exact `boost` at `value == 1.0`.
     private func boosted(_ value: Double, boost: Double) -> Double {
         guard boost > 1.0 else { return value }
-        let exponent = adjustmentsLock.withLock { xdrExponent }
-        return boost * pow(value, exponent)
+        let power = adjustmentsLock.withLock { xdrContrastPower }
+        if power <= 0.0 { return value * boost }
+        return value * (1.0 + (boost - 1.0) * pow(value, power))
     }
 
     /// The current XDR boost factor for a display (1.0 = no boost).

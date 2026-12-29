@@ -104,6 +104,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         BrightnessKeyService.shared.stop()
         DisplayDisableService.shared.enableAll()
         KeepAwakeService.shared.restoreSystemDefault()
+        XDRBrightnessService.shared.stopForTermination()
         DisplayPresetService.shared.restore()
         // GammaService already handles CGDisplayRestoreColorSyncSettings via willTerminateNotification observer.
         VirtualDisplayService.shared.destroyAll()

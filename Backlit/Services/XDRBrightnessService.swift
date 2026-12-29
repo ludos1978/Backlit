@@ -43,21 +43,19 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
     @Published var level: Double = 1.0 {
         didSet {
             UserDefaults.standard.set(level, forKey: Keys.level)
-            if isEnabled { updateBoosts() }
+            if isEnabled && !isStarting { updateBoosts() }
         }
     }
 
     /// Contrast 0…1: how much the boost goes to highlights rather than shadows
-    /// (tone-curve exponent 1.0 … 1.6 on top of the gain).
+    /// (0 = flat linear scaling, higher = shadows stay at SDR while highlights lift).
     @Published var contrast: Double = 0.5 {
         didSet {
             UserDefaults.standard.set(contrast, forKey: Keys.contrast)
-            GammaService.shared.setXDRContrastExponent(Self.exponent(for: contrast))
-            if isEnabled { reapplyBoosts() }
+            GammaService.shared.setXDRContrast(contrast)
+            if isEnabled && !isStarting { reapplyBoosts() }
         }
     }
-
-    static func exponent(for contrast: Double) -> Double { 1.0 + 0.6 * min(max(contrast, 0), 1) }
 
     /// Rewrites the gamma tables with the current boost (after a curve change).
     private func reapplyBoosts() {
@@ -76,6 +74,7 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
     /// XDR presets report a potential headroom of 16; SDR-limited presets about 5.
     private static let xdrPresetPotentialEDR = 8.0
     private var startedAt: Date?
+    private var isStarting = false
 
     private enum Keys {
         static let enabled = "fd.xdr.enabled"
@@ -115,16 +114,18 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
         if UserDefaults.standard.object(forKey: Keys.contrast) != nil {
             contrast = UserDefaults.standard.double(forKey: Keys.contrast)
         }
-        GammaService.shared.setXDRContrastExponent(Self.exponent(for: contrast))
+        GammaService.shared.setXDRContrast(contrast)
     }
 
     // MARK: - Eligibility
 
     /// Screens whose panel can exceed SDR (Liquid Retina XDR built-ins, Apple XDR
-    /// externals, and other genuinely HDR-capable displays).
+    /// externals, and other genuinely HDR-capable displays — including when currently
+    /// set to an SDR reference preset whose potential EDR is 1).
     var eligibleScreens: [NSScreen] {
         NSScreen.screens.filter {
             $0.maximumPotentialExtendedDynamicRangeColorComponentValue >= 2.0
+                || DisplayPresetService.shared.hasXDRPreset($0.displayID)
         }
     }
 
@@ -132,10 +133,21 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
 
     // MARK: - Lifecycle
 
+    /// Called on app quit to tear down overlays and restore display presets cleanly.
+    func stopForTermination() {
+        if isEnabled {
+            stop()
+        } else {
+            DisplayPresetService.shared.restore()
+        }
+    }
+
     private func start() {
+        isStarting = true
         // Enabling with a near-zero level (left over from dragging the quick
         // slider to the bottom) would visibly do nothing — default to full boost.
         if level < 0.05 { level = 1.0 }
+        GammaService.shared.setXDRContrast(contrast)
         startedAt = Date()
         // An SDR-limited preset ("Apple Display (P3-500 nits)") leaves no headroom:
         // switch to the XDR preset while XDR is on (restored in stop()).
@@ -169,14 +181,16 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
             Task { @MainActor in
                 let service = XDRBrightnessService.shared
                 guard service.isEnabled else { return }
-                // Give WindowServer time to stabilize, then force a rewrite by
-                // dropping the applied-factor cache.
+                // Give WindowServer time to stabilize, then re-check enabled state
+                // and force a rewrite by dropping the applied-factor cache.
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard service.isEnabled else { return }
                 service.appliedBoosts.removeAll()
                 service.rebuildOverlays()
                 service.updateBoosts()
             }
         }
+        isStarting = false
         updateBoosts()
     }
 
@@ -191,7 +205,7 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             wakeObserver = nil
         }
-        for (_, window) in overlays { window.orderOut(nil) }
+        for (_, window) in overlays { window.tearDown() }
         overlays.removeAll()
         for (displayID, _) in appliedBoosts {
             GammaService.shared.setXDRBoost(nil, for: displayID)
@@ -210,7 +224,7 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
         let wantedIDs = Set(screens.map(\.displayID))
 
         for (displayID, window) in overlays where !wantedIDs.contains(displayID) {
-            window.orderOut(nil)
+            window.tearDown()
             overlays.removeValue(forKey: displayID)
             if appliedBoosts.removeValue(forKey: displayID) != nil {
                 GammaService.shared.setXDRBoost(nil, for: displayID)
@@ -220,6 +234,7 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
         for screen in screens {
             let displayID = screen.displayID
             guard displayID != 0 else { continue }
+            DisplayPresetService.shared.switchToXDRPresetIfLimited(displayID)
             if let existing = overlays[displayID] {
                 existing.pin(to: screen)
             } else {
@@ -268,15 +283,14 @@ final class XDRBrightnessService: ObservableObject, @unchecked Sendable {
     }
 
     /// The trigger engages within ~2 s when macOS has range to give. If it still
-    /// hasn't, say why. Most common: an SDR-limited display preset such as
-    /// "Apple Display (P3-500 nits)" (peak = SDR white, potential headroom 5), where
-    /// the headroom reaches 1.0× at full brightness — nothing to unlock.
+    /// hasn't, say why. Wait for the settle period first so an automatic preset
+    /// switch (P3-500 nits → P3-1600 nits) has time to propagate to NSScreen.
     private func noHeadroomReason() -> String? {
+        guard let startedAt, Date().timeIntervalSince(startedAt) > Self.settleSeconds else { return nil }
         if presetLimitsHeadroom {
             // Only reached if switching the preset automatically failed.
             return "The display preset caps brightness at normal white (e.g. “Apple Display (P3-500 nits)”). Choose “Apple XDR Display (P3-1600 nits)” in Displays settings — click here."
         }
-        guard let startedAt, Date().timeIntervalSince(startedAt) > Self.settleSeconds else { return nil }
         if ProcessInfo.processInfo.isLowPowerModeEnabled {
             return "macOS grants no extra brightness in Low Power Mode."
         }
@@ -316,6 +330,7 @@ private final class EDRTriggerWindow: NSWindow {
             backing: .buffered,
             defer: false
         )
+        isReleasedWhenClosed = false
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
@@ -339,6 +354,12 @@ private final class EDRTriggerWindow: NSWindow {
         setFrameOrigin(NSPoint(x: screen.frame.minX, y: screen.frame.maxY - 1))
         orderFrontRegardless()
     }
+
+    /// Pauses the MTKView's display link and hides the window cleanly.
+    func tearDown() {
+        (contentView as? MTKView)?.isPaused = true
+        orderOut(nil)
+    }
 }
 
 /// MTKView that clears to extended-range white at a few frames per second.
@@ -357,11 +378,11 @@ private final class EDRTriggerView: MTKView, MTKViewDelegate {
         autoResizeDrawable = false
         drawableSize = CGSize(width: 1, height: 1)
         // Color > 1.0 engages the extended range even at near-zero alpha
-        // (verified: headroom rises within ~2 s at alpha 0.01), which makes the
+        // (verified: headroom rises within ~1.5 s at alpha 0.01), which makes the
         // 1×1 trigger pixel genuinely invisible — including over dark menu bars
-        // and full-screen video. The boost strength itself comes from the gamma
-        // table, not from this pixel.
-        clearColor = MTLClearColorMake(1.5, 1.5, 1.5, 0.01)
+        // and full-screen video. Requesting 2.0 keeps headroom well above our
+        // 1.6× max boost.
+        clearColor = MTLClearColorMake(2.0, 2.0, 2.0, 0.01)
         if let metalLayer = layer as? CAMetalLayer {
             metalLayer.wantsExtendedDynamicRangeContent = true
             metalLayer.pixelFormat = .rgba16Float

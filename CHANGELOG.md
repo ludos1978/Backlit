@@ -20,9 +20,9 @@ release is 0.3.0.
 - XDR Brightness keeps its boost when you lower the brightness. It used to taper the boost to nothing below about 50 % brightness, which looked like XDR switching itself off; the gain is now the same at every level, as in BrightIntosh.
 - XDR Brightness stays on in full-screen apps, games and other Spaces: its trigger window now sits above the shielding level and joins every Space and full-screen app (if it is covered, macOS drops the headroom and the boost switches off).
 - XDR Brightness no longer drops out after a while: when macOS resets the gamma table (preset or color-profile changes), the boost is written again within a second.
+- XDR Contrast no longer darkens shadows or midtones below normal SDR at low boost levels or high contrast: the shaping curve now strictly lifts above SDR (`v * (1 + (boost - 1) * v^p)`), and also works on displays currently set to SDR reference presets (e.g. sRGB / Photography), waits for the settle period before warning on preset switches, and guards against wake-handler races.
 - XDR Contrast had no effect while software dimming was in play: BrightnessService wrote its own linear gamma ramp, bypassing GammaService. It now goes through GammaService like every other gamma write.
-- Keep Awake remembers its mode across restarts.
-- Keep Awake *Lid Closed* no longer needs the administrator password: like `caffeinate -s` it holds a power assertion instead of changing `pmset disablesleep`, so nothing is left behind on quit or after a crash. macOS honours it on the power adapter only; on battery, closing the lid still sleeps.
+- Keep Awake remembers its mode across restarts, holds both display and system idle assertions (`PreventUserIdleDisplaySleep` + `PreventUserIdleSystemSleep`), and uses `pmset -a disablesleep` asynchronously for *Lid Closed* (Apple Silicon ignores `PreventSystemSleep` / `caffeinate -s` when the lid closes without an external display; Backlit tracks ownership and restores sleep on quit or after a crash without touching an external `SleepDisabled 1`).
 - Adaptive brightness could leave a screen capture running in the background when its samplers were rebuilt while one was still starting (wake, display change, quick setting changes).
 
 ## v0.8.1 (2026-11-21)
