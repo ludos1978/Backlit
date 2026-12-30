@@ -14,7 +14,10 @@ struct KeepAwakeView: View {
                              help: service.mode.help)
                 .disabled(service.isBusy)
             if service.isBusy {
-                HintRow(text: "Waiting for the administrator password…", systemImage: "lock.fill", color: .secondary)
+                HintRow(text: service.hasStoredPermission
+                        ? "Updating sleep setting…"
+                        : "Waiting for one-time administrator password (saved for future switches)…",
+                        systemImage: "lock.fill", color: .secondary)
             } else if let error = service.lastError {
                 HintRow(text: error, systemImage: "exclamationmark.triangle.fill", color: .red)
             } else if let warning = service.lowBatteryWarning {

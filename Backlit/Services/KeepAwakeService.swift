@@ -16,17 +16,20 @@ import IOKit.ps
 ///   `PreventUserIdleSystemSleep`, without `PreventUserIdleDisplaySleep` so the
 ///   display can dim or sleep normally while the Mac stays active).
 ///
+/// One-time admin permission (same scoped sudoers pattern as Amphetamine Power Protect):
+/// On the first `pmset` toggle, Backlit asks for the administrator password once to
+/// validate (via `visudo -cf`) and install `/private/etc/sudoers.d/backlit_pmset`,
+/// granting `%admin` passwordless access ONLY to the two literal commands:
+///   `/usr/bin/pmset -a disablesleep 1` and `/usr/bin/pmset -a disablesleep 0`.
+/// All subsequent switches, launch/quit cleanups, and automatic low-battery safety
+/// cutoffs run instantly via `sudo -n` with no password prompt.
+///
 /// Safety guards (learned from Apple Silicon Low Power Sleep + hibernation panic):
 /// - Never restores `.closedLid` after an unclean exit (`!AppDelegate.previousExitWasClean`):
 ///   falls back to `.system` and cleans up owned `SleepDisabled`.
-/// - Refuses to enable `.closedLid` when battery charge is below `minBatteryPercent`
-///   (15 %), even on AC: macOS can still trigger emergency `Low Power Sleep`
-///   hibernation when the lid closes at critically low charge, colliding with
-///   `SleepDisabled 1` and corrupting the hibernation image if the lid reopens.
-///
-/// The chosen mode is remembered (`fd.keepAwake.mode`) and restored at launch
-/// (after clean exits). `disablesleep` ownership is tracked in
-/// `fd.keepAwake.sleepDisabledByBacklit`.
+/// - Refuses to enable `.closedLid` when battery charge is below 15 % or macOS's
+///   low-battery warning is active, and automatically disengages `.closedLid` via
+///   `sudo -n` if battery drops below that threshold while active.
 @MainActor
 final class KeepAwakeService: ObservableObject, @unchecked Sendable {
     static let shared = KeepAwakeService()
@@ -35,6 +38,11 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
     /// Below this threshold macOS may still force emergency Low Power Sleep
     /// hibernation on lid close even when `SleepDisabled 1` is set.
     nonisolated static let minBatteryPercentForClosedLid = 15
+
+    private nonisolated static let sudoersPath = "/private/etc/sudoers.d/backlit_pmset"
+    private nonisolated static let sudoersContent =
+        "# Managed by Backlit — allows toggling pmset disablesleep without repeated password prompts\n" +
+        "%admin ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0\n"
 
     enum Mode: String, CaseIterable, Identifiable {
         case system, displays, closedLid
@@ -52,7 +60,7 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
             switch self {
             case .system:    return "Normal macOS sleep — no keep-awake assertions and system sleep enabled"
             case .displays:  return "Keeps screens and the Mac awake indefinitely (no timeout); closing the lid still sleeps"
-            case .closedLid: return "Keeps the Mac active even with the screen off or lid closed (displays can still dim/sleep; uses pmset disablesleep; requires ≥ 15 % battery)"
+            case .closedLid: return "Keeps the Mac active even with the screen off or lid closed (displays can still dim/sleep; asks for admin password once to remember permission)"
             }
         }
 
@@ -76,15 +84,17 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
     @Published private(set) var mode: Mode = .system
     /// Last failure (e.g. password prompt cancelled or battery too low), shown under the picker.
     @Published private(set) var lastError: String?
-    /// True while the administrator password prompt is open (the picker is disabled).
+    /// True while an administrator password prompt or `pmset` call is in progress.
     @Published private(set) var isBusy = false
     /// True when `.closedLid` is active using a `SleepDisabled 1` that was already
-    /// enabled outside Backlit (so quitting Backlit won't prompt unexpectedly).
+    /// enabled outside Backlit (so quitting Backlit won't change it unexpectedly).
     @Published private(set) var externalSleepDisabled = false
     /// True when macOS currently has `SleepDisabled 1` active while not in `.closedLid`.
     @Published private(set) var systemSleepDisabledExternally = false
     /// Non-nil warning when `.closedLid` is active and battery drops below the safety floor.
     @Published private(set) var lowBatteryWarning: String?
+    /// True when `/private/etc/sudoers.d/backlit_pmset` is installed (no more password prompts).
+    @Published private(set) var hasStoredPermission = FileManager.default.fileExists(atPath: KeepAwakeService.sudoersPath)
 
     private var assertions: [String: IOPMAssertionID] = [:]
     private var wakeObserver: NSObjectProtocol?
@@ -112,8 +122,9 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Switches mode. Changes that need `pmset` run `/usr/bin/osascript` in a
-    /// separate process so the menu stays responsive while the password prompt is open.
+    /// Switches mode. Uses passwordless `sudo -n` once `/private/etc/sudoers.d/backlit_pmset`
+    /// is installed; on the very first privileged toggle, installs that scoped rule and
+    /// runs `pmset` in a single admin password prompt.
     func setMode(_ newMode: Mode) {
         guard newMode != mode, !isBusy else { return }
         lastError = nil
@@ -124,27 +135,22 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
         }
 
         let sleepAlreadyDisabled = Self.isSleepDisabled()
-        let command: String?
-        let expectedSleepDisabled: Bool
+        let targetSleepDisabled: Bool?
 
         switch newMode {
         case .closedLid:
-            // Ensure SleepDisabled is 1 so the Mac stays awake with the lid closed.
-            command = sleepAlreadyDisabled ? nil : "pmset -a disablesleep 1"
-            expectedSleepDisabled = true
+            targetSleepDisabled = sleepAlreadyDisabled ? nil : true
         case .system:
             // System MUST be a real non-keep-awake mode: clear SleepDisabled if it is on.
-            command = sleepAlreadyDisabled ? "pmset -a disablesleep 0" : nil
-            expectedSleepDisabled = false
+            targetSleepDisabled = sleepAlreadyDisabled ? false : nil
         case .displays:
             // Leaving Lid Closed (or owned disablesleep): re-enable lid-closed sleep so
             // Screens mode only prevents idle display/system sleep.
             let shouldClear = sleepAlreadyDisabled && (mode == .closedLid || ownsDisableSleep)
-            command = shouldClear ? "pmset -a disablesleep 0" : nil
-            expectedSleepDisabled = false
+            targetSleepDisabled = shouldClear ? false : nil
         }
 
-        guard let command else {
+        guard let targetSleepDisabled else {
             if newMode == .closedLid {
                 externalSleepDisabled = sleepAlreadyDisabled && !ownsDisableSleep
                 systemSleepDisabledExternally = false
@@ -160,15 +166,16 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
 
         isBusy = true
         Task {
-            let err = await Self.runPrivilegedAsync(command)
+            let err = await Self.applyPmsetDisableSleepAsync(targetSleepDisabled)
             let actualDisabled = await Task.detached(priority: .userInitiated) { Self.isSleepDisabled() }.value
             isBusy = false
+            hasStoredPermission = FileManager.default.fileExists(atPath: Self.sudoersPath)
             if let err {
                 lastError = err
                 return
             }
-            guard actualDisabled == expectedSleepDisabled else {
-                lastError = expectedSleepDisabled
+            guard actualDisabled == targetSleepDisabled else {
+                lastError = targetSleepDisabled
                     ? "macOS did not enable closed-lid sleep override (SleepDisabled is still 0)"
                     : "macOS did not re-enable normal sleep (SleepDisabled is still 1)"
                 return
@@ -184,6 +191,7 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
     /// Re-checks `pmset -g` and battery status off the main thread so the UI notices
     /// external `SleepDisabled 1` changes or low battery.
     func refreshExternalSleepState() {
+        hasStoredPermission = FileManager.default.fileExists(atPath: Self.sudoersPath)
         checkBatterySafety()
         Task {
             let disabled = await Task.detached(priority: .utility) { Self.isSleepDisabled() }.value
@@ -202,9 +210,10 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
         lastError = nil
         isBusy = true
         Task {
-            let err = await Self.runPrivilegedAsync("pmset -a disablesleep 0")
+            let err = await Self.applyPmsetDisableSleepAsync(false)
             let stillDisabled = await Task.detached(priority: .userInitiated) { Self.isSleepDisabled() }.value
             isBusy = false
+            hasStoredPermission = FileManager.default.fileExists(atPath: Self.sudoersPath)
             if let err {
                 lastError = err
                 return
@@ -224,6 +233,7 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
     /// stays in `.closedLid` — resets to `.system` and cleans up owned `disablesleep`
     /// so a lid-close crash cannot trap the Mac in a crash loop.
     func restoreAtLaunch() {
+        hasStoredPermission = FileManager.default.fileExists(atPath: Self.sudoersPath)
         let saved = Mode(rawValue: UserDefaults.standard.string(forKey: Self.modeKey) ?? "") ?? .system
 
         if !AppDelegate.previousExitWasClean && saved == .closedLid {
@@ -261,7 +271,7 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
     }
 
     /// Quit: release all power assertions and undo `disablesleep` if Backlit turned it on.
-    /// The remembered mode stays saved for the next launch.
+    /// Uses passwordless `sudo -n` when authorized so quitting never prompts.
     func restoreSystemDefault() {
         batteryTimer?.invalidate()
         batteryTimer = nil
@@ -305,12 +315,23 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
             lowBatteryWarning = nil
             return
         }
-        if Self.lowBatteryBlockReason() != nil {
-            let pctText = Self.batteryPercent().map { "\($0) %" } ?? "low"
-            lowBatteryWarning = "Battery is low (\(pctText)) — switch to System before closing the lid so macOS Low Power Sleep doesn't collide with SleepDisabled."
-        } else {
+        guard Self.lowBatteryBlockReason() != nil else {
             lowBatteryWarning = nil
+            return
         }
+        let pctText = Self.batteryPercent().map { "\($0) %" } ?? "low"
+        // If passwordless sudo is installed, automatically disengage Lid Closed
+        // right away (even if the lid is closed) to prevent a Low Power Sleep panic.
+        if !isBusy && Self.runPasswordlessPmset(false) {
+            ownsDisableSleep = false
+            externalSleepDisabled = false
+            systemSleepDisabledExternally = false
+            applyAssertionsAndCommit(.system, persist: true)
+            updateBatteryMonitor()
+            lastError = "Lid Closed turned off automatically at \(pctText) battery to protect against Low Power Sleep crashes."
+            return
+        }
+        lowBatteryWarning = "Battery is low (\(pctText)) — switch to System before closing the lid so macOS Low Power Sleep doesn't collide with SleepDisabled."
     }
 
     /// Returns a user-facing reason why Lid Closed is unsafe right now, or nil if safe.
@@ -400,8 +421,9 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
         }
         isBusy = true
         Task {
-            let err = await Self.runPrivilegedAsync("pmset -a disablesleep 0")
+            let err = await Self.applyPmsetDisableSleepAsync(false)
             isBusy = false
+            hasStoredPermission = FileManager.default.fileExists(atPath: Self.sudoersPath)
             if let err {
                 lastError = "Previous session left sleep disabled: \(err)"
             } else {
@@ -412,10 +434,13 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
     }
 
     /// Blocking quit cleanup: turns `disablesleep` off if Backlit turned it on.
+    /// Uses `sudo -n` first so quitting is instant and never prompts once authorized.
     private func releaseDisableSleepBlocking() -> String? {
         guard ownsDisableSleep else { return nil }
-        if Self.isSleepDisabled(), let err = Self.runPrivilegedBlocking("pmset -a disablesleep 0") {
-            return err
+        if Self.isSleepDisabled() {
+            if let err = Self.applyPmsetDisableSleepBlocking(false) {
+                return err
+            }
         }
         ownsDisableSleep = false
         return nil
@@ -439,19 +464,68 @@ final class KeepAwakeService: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Runs a fixed `pmset` command with administrator privileges in a child `osascript`
-    /// process so the menu stays responsive while the password dialog is open.
-    private static func runPrivilegedAsync(_ command: String) async -> String? {
+    // MARK: - Privileged `pmset` (passwordless `sudo -n` + one-time sudoers install)
+
+    /// Attempts `/usr/bin/sudo -n /usr/bin/pmset -a disablesleep <0|1>` without prompting.
+    /// Returns true on success.
+    private nonisolated static func runPasswordlessPmset(_ disabled: Bool) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+        process.arguments = ["-n", "/usr/bin/pmset", "-a", "disablesleep", disabled ? "1" : "0"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+
+    /// Async wrapper: tries passwordless `sudo -n` first; if not yet authorized, prompts
+    /// once via `/usr/bin/osascript` to validate & install `/private/etc/sudoers.d/backlit_pmset`
+    /// and run `pmset` in the same step.
+    private static func applyPmsetDisableSleepAsync(_ disabled: Bool) async -> String? {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: runPrivilegedBlocking(command))
+                continuation.resume(returning: applyPmsetDisableSleepBlocking(disabled))
             }
         }
     }
 
+    private nonisolated static func applyPmsetDisableSleepBlocking(_ disabled: Bool) -> String? {
+        if runPasswordlessPmset(disabled) {
+            return nil
+        }
+
+        let flag = disabled ? "1" : "0"
+        // Stage the narrowly-scoped sudoers rule in a private (0700) temp dir,
+        // validate with `visudo -cf` as root before installing, then run `pmset`.
+        let stagingDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fd-sudoers-\(UUID().uuidString)", isDirectory: true)
+        let tmpFile = stagingDir.appendingPathComponent("backlit_pmset")
+        var command = "/usr/bin/pmset -a disablesleep \(flag)"
+
+        do {
+            try FileManager.default.createDirectory(
+                at: stagingDir, withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700])
+            try Data(sudoersContent.utf8).write(to: tmpFile, options: .atomic)
+            let p = tmpFile.path
+            command =
+                "/usr/sbin/visudo -cf '\(p)' && " +
+                "/usr/sbin/chown root:wheel '\(p)' && " +
+                "/bin/chmod 0440 '\(p)' && " +
+                "/bin/mv -f '\(p)' '\(sudoersPath)' && " +
+                "/usr/bin/pmset -a disablesleep \(flag)"
+        } catch {
+            // If staging fails, still run pmset directly.
+        }
+        defer { try? FileManager.default.removeItem(at: stagingDir) }
+
+        return runOsascriptPrivileged(command)
+    }
+
     /// Synchronous `/usr/bin/osascript` via `Process` (not in-process `NSAppleScript`)
     /// so it works cleanly under Hardened Runtime without AppleEvents entitlements.
-    private nonisolated static func runPrivilegedBlocking(_ command: String) -> String? {
+    private nonisolated static func runOsascriptPrivileged(_ command: String) -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", "do shell script \"\(command)\" with administrator privileges"]

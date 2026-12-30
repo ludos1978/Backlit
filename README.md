@@ -23,7 +23,7 @@ BetterDisplay is a great app, but its best features are locked behind a paid Pro
 | Display Presets | ✅ | Save & restore brightness, dimming, gamma/image adjustment, XDR and contrast with one click (never resolution) |
 | Virtual Display (Dummy) | ✅ | Create headless virtual displays |
 | Turn Displays Off | ✅ | Per-display switch that disconnects a screen in software (like BlackOut); the last one always stays on, all come back on quit |
-| Keep Awake | ✅ | System default / keep screens awake (IOPM assertions, no admin) / keep the Mac awake with the lid closed and no external display (`pmset disablesleep`, asks for an admin password; undone on quit/crash) |
+| Keep Awake | ✅ | System default / keep screens awake (no timeout, no admin) / keep the Mac active with screen off or lid closed (`pmset disablesleep`, asks for admin password once to store scoped permission, auto-off below 15 % battery and on quit/crash) |
 | Notch Management | ✅ | Hide the MacBook notch with a black overlay |
 | Launch at Login | ✅ | Via SMAppService |
 
